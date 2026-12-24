@@ -49,12 +49,18 @@ included in the published site; other instruments retain their existing tuning.
 - F2 Low Pygmy 17 and 16 are also in the library. Ayasa publishes no F2 Pygmy
   model: these use the makers' common tunings on measured Ayasa fields.
 - Each chord has one button. 3 notes (the default) and 4 notes list chords of
-  that size, each played as one compact shape: one field per chord tone, on the
-  top shell and from the root where possible. All arpeggiates every matching
+  that size, each played as one shape: one field per chord tone, standing on a
+  big low note (two in a four-note chord) with the rest close together on the
+  top shell. The root carries the chord where it can. All arpeggiates every matching
   field across both shells and all octaves, including equal pitches on both
   shells. Notes ascend at 180 ms each and their fields stay marked on the
   instrument; bottom fields show through the top. Manual playing during the
   arpeggio, damping, or another sequence cancels it.
+- Low notes lists the instrument's deep fields: its ding, its lowest note, and
+  everything up to E3. Chords are built on the lit ones, and both the chord list
+  and new progressions lead with chords they carry. Tapping one leaves it out;
+  with none lit, chords stay compact in the middle register. In a progression,
+  Stands on moves one chord to another of its low notes.
 - Progressions builds chord loops the instrument can play. A feeling, the
   number of chords, and 3 or 4 notes in each give a first idea; New idea offers
   another and the arrow brings back the last one. Under each chord, Minor,
@@ -62,13 +68,18 @@ included in the published site; other instruments retain their existing tuning.
   suggests replacements. Play loop repeats the chords at three speeds and marks
   each one on the instrument while you play over it. The last loop is
   remembered on the device.
+- Rhythm sets how a loop is played: Even, 5 + 7 (the default), 7/8, 5/8, 3-3-2,
+  6/8, 4/4, or Spacious. Low notes carry the accents, higher notes roll in
+  between, and slaps and ghost touches on the shell fill the gaps; the last
+  chord plays a short turn back to the first. The dots show each step: large
+  for low notes, small for higher ones, rings for slaps.
 - Note and chord names use flats in flat keys (F minor, D minor) and sharps
   elsewhere.
 - Played fields glow warm yellow where visible, while their hidden portions
   produce a soft blue pulse through the nearer steel. Both appear together
   for partly visible notes, including when the field's own curved shell hides
   part of it. The glow follows rotation and zoom; damping clears both colors.
-- The nine most common chords of the chosen size are listed first; Show all
+- Nine chords of the chosen size are listed first, common ones on low notes leading; Show all
   lists the rest.
 - Listen → Top notes, Bottom notes, or All notes plays every chosen field
   from lowest to highest, one note every 600 ms. Stop, tapping the active
@@ -244,6 +255,8 @@ and the physical model are self-contained.
   manufacturer layout and complete physical geometry, with compact decoding.
 - `surface.mjs`: measured shell profiles, contour shoulders, tilted field
   planes, two-tier domes, and dimples. Caps displace along their field normal.
+  A field keeps the depth measured on its own instrument wherever it is placed,
+  and its flat area never rises above the shell; only a dome may.
 - `renderer.js`: native WebGL, both shells, rolled rim, sound port,
   original studio reflections, picking, orbit and strike lighting.
   Fine normals are baked locally into a 16-bit normal atlas, independently
@@ -251,20 +264,28 @@ and the physical model are self-contained.
   full detail and updates only the affected surface regions. Mobile uses a 768-pixel
   normal map per shell, desktop 1024. Pixel density is capped at 2, hidden
   faces are culled, and GPU drawing stops when idle.
-- `supersampler.mjs`: antialiasing for reflections and grain, which the
-  browser's own only smooths at the outline. After loading, the player times
-  a few frames and draws 2, 3 or 4 samples per side when they take under 4 ms;
-  slower devices keep drawing directly. A much larger window is measured
-  again, and a run of slow frames steps the level down.
+- `supersampler.mjs`: antialiasing for reflections, which the browser's own
+  only smooths at the outline. After loading, the player times a few frames
+  and draws 4 to 64 samples per pixel, whichever stays under 4 ms; slower
+  devices, and software rendering, keep drawing directly. Samples come from a buffer up to four times
+  larger per side, drawn repeatedly with sub-pixel shifts, and are averaged
+  in linear light. A much larger window is measured again, and a run of slow
+  frames lowers the number.
+- `fine-detail.mjs`, `fine-worker.js`: on devices that draw 16 samples or
+  more, workers prepare a 4096-pixel normal map per shell and a denser mesh
+  along the edges of domes and dimples once the instrument stops changing.
+- `shell-mesh.mjs`, `normal-map.mjs`: the triangles and the encoded normals,
+  shared by the page and the workers.
 - `audio.js`, `sample-player.mjs`, `samples.mjs`: recorded preview playback
   with bounded caching and a physical-model fallback. The repository's
   AudioWorklet supplies tuned modal synthesis, shell/cavity percussion,
   sympathetic resonance, stereo placement and convolution reverb.
 - `playback.mjs`: all-register chord arpeggios and ordered shell demo sequences.
-- `voicings.mjs`: compact three- and four-note shapes, and smooth movement
-  between consecutive chords.
+- `voicings.mjs`: the instrument's low notes, three- and four-note shapes that
+  stand on them, and smooth movement between consecutive chords.
+- `rhythms.mjs`: the loop patterns, one line of text each, and their steps.
 - `progressions.mjs`: scores every playable loop by its distance from a home
-  chord, the steps between chords, and the mood; replacements and descriptions.
+  chord, the steps between chords, the low notes, and the mood; replacements and descriptions.
 - `progression-panel.js`: the Progressions tab, its loop, and stored choices.
 - `spelling.mjs`: sharp or flat names from the instrument's key.
 - `tonefields.mjs`: the Elaia dimension table, pitch restrictions, provisional

@@ -2,7 +2,11 @@
 // maps are baked from that same surface, with no texture/environment downloads.
 import { HandpanSurface } from './surface.mjs';
 import { Supersampler } from './supersampler.mjs';
-const TAU = Math.PI * 2;
+import { encodeNormals } from './normal-map.mjs';
+import { MESHES, shellMesh, vertexAt } from './shell-mesh.mjs';
+import { FineDetail } from './fine-detail.mjs';
+const BACKDROP = [0.15, 0.15, 0.15]; // The stage behind the shell, in display values.
+const FINE_FROM = 16;                // Samples per pixel that make finer detail worthwhile.
 const subtract = (a, b) => a.map((v, i) => v - b[i]);
 const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0);
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -53,6 +57,7 @@ attribute vec3 aPosition;
 attribute vec3 aNormal;
 attribute vec3 aDetail;
 uniform mat4 uVP;
+uniform vec2 uShift;
 varying vec3 vPosition;
 varying vec3 vNormal;
 varying vec3 vDetail;
@@ -61,6 +66,7 @@ void main() {
   vNormal = aNormal;
   vDetail = aDetail;
   gl_Position = uVP * vec4(aPosition, 1.0);
+  gl_Position.xy += uShift * gl_Position.w;
 }`;
 
 const FRAGMENT = `
@@ -84,11 +90,6 @@ uniform vec4 uStrikeFields[12];
 uniform float uStrikeAspect[12];
 uniform float uStrikePass;
 
-float hash(vec3 p) {
-  p = fract(p * 0.1031);
-  p += dot(p, p.yzx + 33.33);
-  return fract((p.x + p.y) * p.z);
-}
 float softbox(vec2 p, vec2 centre, vec2 size, float softness) {
   vec2 d = abs(p - centre) - size;
   return 1.0 - smoothstep(-softness, softness, max(d.x, d.y));
@@ -155,15 +156,14 @@ void main() {
     N = normalize(decoded.xzy) * (vDetail.z < -0.5 ? -1.0 : 1.0);
   }
   vec3 V = normalize(uEye - vPosition);
-  // Fine hammered grain breaks up reflections without a texture map.
-  float grain = hash(floor(vPosition * 760.0));
-  vec3 brushing = vec3(sin(vPosition.z * 360.0), 0.0, sin(vPosition.x * 410.0));
-  N = normalize(N + brushing * 0.0013 + (grain - 0.5) * 0.002);
-  float rough = clamp(uRoughness + (grain - 0.5) * 0.025, 0.1, 0.6);
+  // Close to an outline, blended directions can point away from the eye. Left
+  // alone they reflect like a mirror and draw a white thread along the edge.
+  N = normalize(N + V * max(0.0, 0.02 - dot(N, V)));
   vec3 R = reflect(-V, N);
   float nv = max(dot(N, V), 0.0);
-  vec3 fresnel = uColor + (vec3(1.0) - uColor) * pow(1.0 - nv, 5.0);
-  vec3 color = environment(R, rough) * fresnel;
+  // Brushed steel never becomes a full mirror, even at a glancing angle.
+  vec3 fresnel = uColor + (max(vec3(1.0 - uRoughness), uColor) - uColor) * pow(1.0 - nv, 5.0);
+  vec3 color = environment(R, uRoughness) * fresnel;
   float diffuse = max(dot(N, normalize(vec3(-0.6, 2.0, 1.0))), 0.0);
   color += uColor * (0.03 + diffuse * 0.065);
   // The polished inner dimple catches a small, sharper highlight.
@@ -202,9 +202,10 @@ export class HandpanRenderer {
     gl.attachShader(this.program, vs); gl.attachShader(this.program, fs); gl.linkProgram(this.program);
     gl.deleteShader(vs); gl.deleteShader(fs);
     if (!gl.getProgramParameter(this.program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(this.program));
-    this.uniforms = Object.fromEntries(['uNormals', 'uMapped', 'uNormalSize', 'uVP', 'uEye', 'uColor', 'uRoughness', 'uTime', 'uEdit', 'uSelection', 'uSelectionRotation', 'uSelectionAspect', 'uHits[0]', 'uStrikeFields[0]', 'uStrikeAspect[0]', 'uStrikePass'].map(n => [n, gl.getUniformLocation(this.program, n)]));
+    this.uniforms = Object.fromEntries(['uNormals', 'uMapped', 'uNormalSize', 'uVP', 'uShift', 'uEye', 'uColor', 'uRoughness', 'uTime', 'uEdit', 'uSelection', 'uSelectionRotation', 'uSelectionAspect', 'uHits[0]', 'uStrikeFields[0]', 'uStrikeAspect[0]', 'uStrikePass'].map(n => [n, gl.getUniformLocation(this.program, n)]));
     this.attributes = Object.fromEntries(['aPosition', 'aNormal', 'aDetail'].map(n => [n, gl.getAttribLocation(this.program, n)]));
-    this.sampler = new Supersampler(gl);
+    this.sampler = new Supersampler(gl, { backdrop: BACKDROP });
+    this.fine = new FineDetail(gl, () => { this.dirty = true; this.onDetail?.(); });
     this.normalTexture = gl.createTexture();
     this.buffer = gl.createBuffer();
     this.indexBuffer = gl.createBuffer();
@@ -239,42 +240,22 @@ export class HandpanRenderer {
 
   heightAt(x, z, side) { return this.surfaceModel.height(x, z, side); }
 
-  vertexAt(x, z, side) { return [...this.surfaceModel.sample(x, z, side), x, z, side === 'bottom' ? -1 : 0]; }
-
-  normalCacheKey(layout, size) {
+  normalCacheKey(layout, size = 0) {
     return JSON.stringify([layout.arrangement, layout.fields.map(f =>
       [f.id, f.side, f.x, f.z, f.size, f.angle, f.aspect, f.geometry, f.shape, f.dimpleSize, f.dimpleAspect]), size]);
   }
 
-  writeNormals({ side, left, top, right, bottom }, upload = false) {
-    const size = this.normalSize, bytes = this.normalPixels;
-    const patch = upload ? new Uint8Array((right - left) * (bottom - top) * 4) : null;
-    for (let row = top; row < bottom; row++) {
-      const z = (row + 0.5) / size * 2 - 1;
-      for (let col = left; col < right; col++) {
-        const x = (col + 0.5) / size * 2 - 1;
-        const p = this.surfaceModel.sample(x, z, side ? 'bottom' : 'top');
-        const sum = Math.abs(p[3]) + Math.abs(p[4]) + Math.abs(p[5]);
-        const direction = side ? -1 : 1;
-        let nx = p[3] / sum * direction, ny = p[5] / sum * direction;
-        if (p[4] * direction < 0) {
-          const old = nx;
-          nx = (1 - Math.abs(ny)) * (nx >= 0 ? 1 : -1);
-          ny = (1 - Math.abs(old)) * (ny >= 0 ? 1 : -1);
-        }
-        const a = Math.round((nx * 0.5 + 0.5) * 65535), b = Math.round((ny * 0.5 + 0.5) * 65535);
-        const offset = ((side * size + row) * size + col) * 4;
-        bytes[offset] = a >> 8; bytes[offset + 1] = b >> 8;
-        bytes[offset + 2] = a & 255; bytes[offset + 3] = b & 255;
-      }
-      if (patch) {
-        const start = ((side * size + row) * size + left) * 4;
-        patch.set(bytes.subarray(start, start + (right - left) * 4), (row - top) * (right - left) * 4);
-      }
+  /** Bake one region, keep it for later edits, and optionally send it to the GPU. */
+  writeNormals({ side, ...area }, upload = false) {
+    const size = this.normalSize, columns = (area.right - area.left) * 4;
+    const patch = encodeNormals(this.surfaceModel, side ? 'bottom' : 'top', size, area);
+    for (let row = area.top; row < area.bottom; row++) {
+      const from = (row - area.top) * columns;
+      this.normalPixels.set(patch.subarray(from, from + columns), ((side * size + row) * size + area.left) * 4);
     }
-    if (patch) {
-      this.gl.texSubImage2D(this.gl.TEXTURE_2D, 0, left, top + side * size,
-        right - left, bottom - top, this.gl.RGBA, this.gl.UNSIGNED_BYTE, patch);
+    if (upload) {
+      this.gl.texSubImage2D(this.gl.TEXTURE_2D, 0, area.left, area.top + side * size,
+        area.right - area.left, area.bottom - area.top, this.gl.RGBA, this.gl.UNSIGNED_BYTE, patch);
     }
   }
 
@@ -345,7 +326,7 @@ export class HandpanRenderer {
     };
     for (const id of ordered) {
       const at = id * 9;
-      data.set(this.vertexAt(data[at + 6], data[at + 7], data[at + 8] < -0.5 ? 'bottom' : 'top'), at);
+      data.set(vertexAt(this.surfaceModel, data[at + 6], data[at + 7], data[at + 8] < -0.5 ? 'bottom' : 'top'), at);
       if (start === undefined) start = id;
       else if (id > end + 24) { upload(); start = id; }
       end = id;
@@ -357,55 +338,9 @@ export class HandpanRenderer {
     return true;
   }
 
-  refineCaps(vertices, indices, passes, mobile) {
-    const limit = this.largeIndices ? Infinity : 52000;
-    const key = (a, b) => a < b ? `${a}/${b}` : `${b}/${a}`;
-    let triangles = indices;
-    for (let pass = 0; pass < passes; pass++) {
-      const mids = new Map();
-      for (let i = 0; i < triangles.length; i += 3) {
-        const a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
-        const x = (vertices[a * 9 + 6] + vertices[b * 9 + 6] + vertices[c * 9 + 6]) / 3;
-        const z = (vertices[a * 9 + 7] + vertices[b * 9 + 7] + vertices[c * 9 + 7]) / 3;
-        const side = vertices[a * 9 + 8] < -0.5 ? 'bottom' : 'top';
-        const length = (u, v) => Math.hypot(vertices[u * 9 + 6] - vertices[v * 9 + 6],
-          vertices[u * 9 + 7] - vertices[v * 9 + 7]);
-        const largest = Math.max(length(a, b), length(b, c), length(c, a));
-        if (largest < (mobile ? 0.007 : 0.005)) continue;
-        const detailed = this.geometryFields.some(f => f.side === side
-          && Math.hypot(x - f.O[0], z - f.O[2]) < f.coreReach * 1.35 + largest);
-        if (!detailed) continue;
-        for (const [u, v] of [[a, b], [b, c], [c, a]]) {
-          const id = key(u, v);
-          if (mids.has(id) || vertices.length / 9 >= limit) continue;
-          const mx = (vertices[u * 9 + 6] + vertices[v * 9 + 6]) / 2;
-          const mz = (vertices[u * 9 + 7] + vertices[v * 9 + 7]) / 2;
-          mids.set(id, vertices.length / 9); vertices.push(...this.vertexAt(mx, mz, side));
-        }
-      }
-      if (!mids.size) break;
-      const next = [];
-      for (let i = 0; i < triangles.length; i += 3) {
-        const [a, b, c] = triangles.slice(i, i + 3);
-        const ab = mids.get(key(a, b)), bc = mids.get(key(b, c)), ca = mids.get(key(c, a));
-        // Neighbouring triangles share every new edge vertex. The green splits
-        // below prevent cracks where the finely sampled caps meet the shell.
-        if (ab !== undefined && bc !== undefined && ca !== undefined) next.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca);
-        else if (ab !== undefined && bc !== undefined) next.push(b, bc, ab, ab, bc, c, ab, c, a);
-        else if (ab !== undefined && ca !== undefined) next.push(a, ab, ca, ab, b, c, ab, c, ca);
-        else if (bc !== undefined && ca !== undefined) next.push(c, ca, bc, ca, a, b, ca, b, bc);
-        else if (ab !== undefined) next.push(a, ab, c, ab, b, c);
-        else if (bc !== undefined) next.push(b, bc, a, bc, c, a);
-        else if (ca !== undefined) next.push(c, ca, b, ca, a, b);
-        else next.push(a, b, c);
-      }
-      triangles = next;
-    }
-    return triangles;
-  }
-
   build(layout) {
     this.layout = layout;
+    this.refine();
     const size = Math.min(this.width < 650 ? 768 : 1024, this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) / 2);
     if (this.interactive && this.updateInteractive(layout, size)) return;
     this.surfaceModel = new HandpanSurface(layout);
@@ -414,69 +349,16 @@ export class HandpanRenderer {
     this.mappedNormals = true;
     const key = this.normalCacheKey(layout, size);
     if (key !== this.normalKey) { this.bakeNormals(size); this.normalKey = key; }
-    const vertices = [];
-    let indices = [];
-    const push = (a, b, c) => {
-      const start = vertices.length / 9;
-      vertices.push(...a, ...b, ...c); indices.push(start, start + 1, start + 2);
-    };
-    // Indexed geometry shares vertices, providing finer silhouettes and normals
-    // while using less memory than the previous unindexed mesh.
-    const mobile = this.width < 650;
-    const segments = this.largeIndices ? (mobile ? 192 : 256) : 144;
-    const rings = this.largeIndices ? (mobile ? 112 : 144) : 80;
-    for (const side of ['top', 'bottom']) {
-      const start = side === 'bottom' ? this.surfaceModel.port : 0;
-      const offset = vertices.length / 9;
-      for (let i = 0; i <= rings; i++) {
-        const rad = start + (1 - start) * i / rings;
-        for (let j = 0; j <= segments; j++) {
-          const angle = j / segments * TAU;
-          vertices.push(...this.vertexAt(Math.cos(angle) * rad, Math.sin(angle) * rad, side));
-          if (i > 0 && j < segments) {
-            const a = offset + (i - 1) * (segments + 1) + j, b = a + segments + 1;
-            if (side === 'top') {
-              indices.push(a, b + 1, b);
-              if (i > 1 || start > 0) indices.push(a, a + 1, b + 1);
-            } else {
-              indices.push(a, b, b + 1);
-              if (i > 1 || start > 0) indices.push(a, b + 1, a + 1);
-            }
-          }
-        }
-      }
-    }
-    indices = this.refineCaps(vertices, indices, 1, mobile);
-    // Rolled outer edge connects the shells; a dark equatorial seam adds depth.
-    const rimVertex = (a, b) => {
-      const rad = 1.002 + Math.cos(b) * 0.012;
-      const y = Math.sin(b) * 0.02;
-      return [Math.cos(a) * rad, y, Math.sin(a) * rad,
-        Math.cos(a) * Math.cos(b), Math.sin(b), Math.sin(a) * Math.cos(b), 0, 0, 1];
-    };
-    for (let j = 0; j < 160; j++) for (let k = 0; k < 12; k++) {
-      const a = j / 160 * TAU, b = k / 12 * TAU;
-      const a1 = (j + 1) / 160 * TAU, b1 = (k + 1) / 12 * TAU;
-      push(rimVertex(a, b), rimVertex(a1, b1), rimVertex(a1, b));
-      push(rimVertex(a, b), rimVertex(a, b1), rimVertex(a1, b1));
-    }
-    // Inner wall of the bottom-shell gu port.
-    for (let j = 0; j < 100; j++) {
-      const a = j / 100 * TAU, b = (j + 1) / 100 * TAU;
-      const point = (angle, rad, y) => [Math.cos(angle) * rad, y, Math.sin(angle) * rad,
-        -Math.cos(angle), -0.1, -Math.sin(angle), 0, 0, 2];
-      const port = this.surfaceModel.port, y = this.baseHeight(port, 0, 'bottom');
-      push(point(a, port, y), point(b, port, y), point(b, port - 0.015, y + 0.11));
-      push(point(a, port, y), point(b, port - 0.015, y + 0.11), point(a, port - 0.015, y + 0.11));
-    }
+    const { vertices, indices } = shellMesh(this.surfaceModel,
+      !this.largeIndices ? MESHES.small : this.width < 650 ? MESHES.phone : MESHES.desktop);
     this.vertexCount = vertices.length / 9;
-    this.meshVertices = new Float32Array(vertices);
+    this.meshVertices = vertices;
     this.indexVertices();
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     gl.bufferData(gl.ARRAY_BUFFER, this.meshVertices, gl.DYNAMIC_DRAW);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.largeIndices ? new Uint32Array(indices) : new Uint16Array(indices), gl.STATIC_DRAW);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.largeIndices ? indices : new Uint16Array(indices), gl.STATIC_DRAW);
     this.indexCount = indices.length;
     this.dirty = true;
   }
@@ -613,8 +495,20 @@ export class HandpanRenderer {
     if (this.lost || !this.layout) return;
     const time = performance.now() / 1000;
     this.sampler.calibrate(() => { this.dirty = true; this.draw(time); });
+    // Detail that the device cannot afford stays off for this visit.
+    if (this.fineReady && this.sampler.samples < FINE_FROM) this.fine.supported = false;
+    this.refine();
     this.dirty = true;
   }
+
+  /** On a capable device, prepare sharper dome and dimple edges in the background. */
+  refine() {
+    if (this.largeIndices && this.sampler.samples >= FINE_FROM) this.fine.request(this.layout, this.normalCacheKey(this.layout));
+    else this.fine.release();
+  }
+
+  /** Whether the finer detail belongs to the instrument on screen. */
+  get fineReady() { return this.fine.key !== null && this.fine.key === this.normalCacheKey(this.layout); }
 
   draw(time) {
     if (this.lost || !this.layout) return false;
@@ -625,21 +519,28 @@ export class HandpanRenderer {
     }
     if (!this.dirty && time > this.activeUntil) return false;
     this.dirty = false; this.camera(); this.updatePositions();
-    const gl = this.gl, u = this.uniforms;
     this.sampler.observe((time - this.lastDraw) * 1000); this.lastDraw = time;
-    this.sampler.begin();
+    const fine = this.fineReady;
+    this.sampler.render(shift => this.paint(time, shift, fine));
+    return true;
+  }
+
+  /** Draw the instrument into the bound buffer, shifted by a fraction of a pixel. */
+  paint(time, shift, fine) {
+    const gl = this.gl, u = this.uniforms;
     gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.program);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    const indexCount = fine ? this.fine.indexCount : this.indexCount;
+    gl.bindBuffer(gl.ARRAY_BUFFER, fine ? this.fine.vertices : this.buffer);
     for (const [attribute, offset] of [['aPosition', 0], ['aNormal', 12], ['aDetail', 24]]) {
       gl.enableVertexAttribArray(this.attributes[attribute]);
       gl.vertexAttribPointer(this.attributes[attribute], 3, gl.FLOAT, false, 36, offset);
     }
-    gl.uniformMatrix4fv(u.uVP, false, this.vp);
+    gl.uniformMatrix4fv(u.uVP, false, this.vp); gl.uniform2fv(u.uShift, shift);
     gl.uniform3fv(u.uEye, this.eye);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.normalTexture);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, fine ? this.fine.texture : this.normalTexture);
     gl.uniform1i(u.uNormals, 0); gl.uniform1f(u.uMapped, this.mappedNormals ? 1 : 0);
-    gl.uniform1f(u.uNormalSize, this.normalSize || 768);
+    gl.uniform1f(u.uNormalSize, fine ? this.fine.size : this.normalSize || 768);
     const colors = { ember: [0.62, 0.34, 0.105], silver: [0.57, 0.66, 0.69], rose: [0.64, 0.31, 0.22] };
     gl.uniform3fv(u.uColor, colors[this.layout.finish] || colors.ember);
     gl.uniform1f(u.uRoughness, this.layout.finish === 'silver' ? 0.31 : 0.26);
@@ -653,8 +554,8 @@ export class HandpanRenderer {
     gl.uniform4fv(u['uStrikeFields[0]'], this.strikeFields);
     gl.uniform1fv(u['uStrikeAspect[0]'], this.strikeAspect);
     gl.uniform1f(u.uStrikePass, 0);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer);
-    gl.drawElements(gl.TRIANGLES, this.indexCount, this.largeIndices ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, fine ? this.fine.indices : this.indexBuffer);
+    gl.drawElements(gl.TRIANGLES, indexCount, this.largeIndices ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
     if (this.hits.some((hit, i) => i % 4 === 0 && hit > 0
         && time >= this.hits[i + 1] && time - this.hits[i + 1] < 1.6)) {
       // Draw the actual field through any nearer steel, including its own
@@ -662,15 +563,13 @@ export class HandpanRenderer {
       gl.uniform1f(u.uStrikePass, 1);
       gl.depthFunc(gl.GREATER); gl.depthMask(false); gl.disable(gl.CULL_FACE);
       gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.drawElements(gl.TRIANGLES, this.indexCount, this.largeIndices ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
+      gl.drawElements(gl.TRIANGLES, indexCount, this.largeIndices ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
       // A hidden portion may project over another visible played field.
       // Restore visible strike pixels so those always retain their warm glow.
       gl.uniform1f(u.uStrikePass, 2);
       gl.disable(gl.BLEND); gl.enable(gl.CULL_FACE); gl.depthFunc(gl.LEQUAL);
-      gl.drawElements(gl.TRIANGLES, this.indexCount, this.largeIndices ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
+      gl.drawElements(gl.TRIANGLES, indexCount, this.largeIndices ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
       gl.depthMask(true); gl.depthFunc(gl.LESS);
     }
-    this.sampler.end();
-    return true;
   }
 }

@@ -2,6 +2,8 @@ import { PUBLISHED_LAYOUTS } from './layouts.mjs';
 import { fieldGeometry, fieldShape, portRadius, shellGeometry } from './geometry.mjs';
 
 const TAU = Math.PI * 2;
+const RIM_POINTS = 64, RIM_TOLERANCE = 0.0003;
+const CUSTOM_DEPTH = 0.006; // Step around a field without measured geometry.
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const unit = a => { const r = Math.hypot(...a) || 1; return a.map(v => v / r); };
@@ -50,7 +52,64 @@ function contourTable(points, centre, angle, size, radius) {
     }
     table[j] = Number.isFinite(distance) ? distance : 1;
   }
-  return table;
+  return roundCorners(table);
+}
+
+// Outlines are measured at 56 points. Straight lines between them would show
+// as flat facets along the shoulder, so blend each point with its neighbours.
+function roundCorners(table) {
+  const reach = 9, spread = 3.2, count = table.length;
+  const weights = Array.from({ length: reach * 2 + 1 }, (_, i) => Math.exp(-0.5 * ((i - reach) / spread) ** 2));
+  const total = weights.reduce((a, b) => a + b);
+  return table.map((_, j) => weights.reduce((sum, w, i) => sum + w * table[(j + i - reach + count) % count], 0) / total);
+}
+
+/** Radius and slope of a closed outline at a fraction of its table, without kinks. */
+function outlineAt(table, at) {
+  const count = table.length, i = Math.floor(at), t = at - i;
+  const p = table[(i + count - 1) % count], a = table[i % count], b = table[(i + 1) % count], n = table[(i + 2) % count];
+  const c1 = (b - p) / 2, c2 = p - 2.5 * a + 2 * b - 0.5 * n, c3 = 1.5 * (a - b) + (n - p) / 2;
+  return [a + t * (c1 + t * (c2 + t * c3)), c1 + t * (2 * c2 + 3 * t * c3)];
+}
+
+const shellTables = new Map();
+
+/** Height tables of both shells of an instrument body, with a gu mouth of this radius. */
+function tablesFor(profile, port) {
+  const key = `${profile}/${port}`;
+  if (!shellTables.has(key)) {
+    const shell = shellGeometry(profile), [edge, height] = shell.bottom[0];
+    const bottom = port < edge ? [
+      [port, height + 0.018],
+      [port + (edge - port) * 0.16, height + 0.004],
+      [port + (edge - port) * 0.4, height - 0.006],
+      ...shell.bottom,
+    ] : shell.bottom;
+    shellTables.set(key, { top: profileTable(shell.top), bottom: profileTable(bottom) });
+  }
+  return shellTables.get(key);
+}
+
+/** Height of a bare shell and its slope along x and z. */
+function shellAt(table, x, z) {
+  const r = Math.hypot(x, z), at = Math.min(table.count - 1, r * table.count);
+  const index = Math.floor(at), mix = at - index;
+  const y = table.values[index] * (1 - mix) + table.values[index + 1] * mix;
+  const slope = table.slopes[index] * (1 - mix) + table.slopes[index + 1] * mix;
+  return [y, r > 1e-8 ? slope * x / r : 0, r > 1e-8 ? slope * z / r : 0];
+}
+
+/** The plane y + px·dx + pz·dz closest to these [dx, dz, y] points. */
+function planeThrough(points) {
+  const n = points.length, mean = [0, 1, 2].map(k => points.reduce((sum, p) => sum + p[k], 0) / n);
+  let xx = 0, xz = 0, zz = 0, xy = 0, zy = 0;
+  for (const p of points) {
+    const dx = p[0] - mean[0], dz = p[1] - mean[1], y = p[2] - mean[2];
+    xx += dx * dx; xz += dx * dz; zz += dz * dz; xy += dx * y; zy += dz * y;
+  }
+  const determinant = xx * zz - xz * xz;
+  const px = (xy * zz - zy * xz) / determinant, pz = (zy * xx - xy * xz) / determinant;
+  return { py: mean[2] - px * mean[0] - pz * mean[1], px, pz };
 }
 
 // Rounded manufactured caps, with separate first/second tiers. Sampling the
@@ -78,15 +137,7 @@ function capTable(Ru, Rv, height, plateau = 0, dimple = false) {
 export class HandpanSurface {
   constructor(layout) {
     this.port = portRadius(layout);
-    this.profile = shellGeometry(layout.arrangement);
-    const [edge, height] = this.profile.bottom[0];
-    const bottom = this.port < edge ? [
-      [this.port, height + 0.018],
-      [this.port + (edge - this.port) * 0.16, height + 0.004],
-      [this.port + (edge - this.port) * 0.4, height - 0.006],
-      ...this.profile.bottom,
-    ] : this.profile.bottom;
-    this.tables = { top: profileTable(this.profile.top), bottom: profileTable(bottom) };
+    this.tables = tablesFor(layout.arrangement, this.port);
     this.fields = layout.fields.map(f => this.prepare({ ...f, shape: fieldShape(f, layout) }));
   }
 
@@ -101,32 +152,51 @@ export class HandpanSurface {
     return changes;
   }
 
-  base(x, z, side) {
-    const r = Math.hypot(x, z), table = this.tables[side], at = Math.min(table.count - 1, r * table.count);
-    const index = Math.floor(at), mix = at - index;
-    const y = table.values[index] * (1 - mix) + table.values[index + 1] * mix;
-    const slope = table.slopes[index] * (1 - mix) + table.slopes[index + 1] * mix;
-    return [y, r > 1e-8 ? slope * x / r : 0, r > 1e-8 ? slope * z / r : 0];
+  base(x, z, side) { return shellAt(this.tables[side], x, z); }
+
+  /**
+   * The flat area of a tone field, hammered down into the shell.
+   *
+   * Along its outline the plane keeps the depth it is given, measured from the
+   * shell under it, and never comes out of that shell. That holds wherever the
+   * field is placed and whichever instrument it was measured on.
+   * @param {(angle: number) => number} outline radius in field sizes
+   * @param {(angle: number) => number} relief height above the shell there; negative is sunk
+   */
+  sunkenPlane(f, outline, relief) {
+    const direction = f.side === 'top' ? 1 : -1, points = [];
+    let highest = 0;
+    for (let i = 0; i < RIM_POINTS; i++) {
+      const angle = i / RIM_POINTS * TAU, r = outline(angle) * f.size, u = Math.cos(angle) * r, v = Math.sin(angle) * r;
+      const dx = u * f.cos - v * f.sin, dz = u * f.sin + v * f.cos, height = relief(angle);
+      points.push([dx, dz, this.base(f.x + dx, f.z + dz, f.side)[0] + height * direction, height]);
+      highest = Math.max(highest, height);
+    }
+    const plane = planeThrough(points);
+    const out = Math.max(...points.map(([dx, dz, y, height]) =>
+      (plane.py + plane.px * dx + plane.pz * dz - y) * direction + height));
+    plane.py -= Math.max(0, out - highest - RIM_TOLERANCE) * direction;
+    return plane;
   }
 
   prepare(f) {
     const source = f.dimpleSize === undefined ? fieldGeometry(f.geometry) : null, shape = fieldShape(f);
-    const base = this.base(f.x, f.z, f.side), direction = f.side === 'top' ? 1 : -1;
-    const result = { ...f, cos: Math.cos(f.angle), sin: Math.sin(f.angle), caps: [],
-      py: base[0] - direction * 0.015, px: base[1], pz: base[2], shape };
+    const direction = f.side === 'top' ? 1 : -1;
+    const result = { ...f, cos: Math.cos(f.angle), sin: Math.sin(f.angle), caps: [], shape };
     if (source) {
       const radius = source.radius, centre = [source.centre[1] / radius, source.centre[0] / radius];
       const [profile] = f.geometry.split('/');
       const row = PUBLISHED_LAYOUTS[profile].fields.find(r => r[0] === source.note && r[1] === source.side);
       const scale = f.size / row[4], angle = f.angle - row[5], c = Math.cos(angle), s = Math.sin(angle);
-      const old = this.base(...centre, source.side);
-      const plane = source.plane;
-      const planeCentre = (plane.a * source.centre[0] + plane.b * source.centre[1] + plane.c - source.rimZ) / radius;
-      const slope = rotate([plane.b, 0, plane.a], c, s), oldSlope = rotate([old[1], 0, old[2]], c, s);
-      const flipped = f.side === source.side ? 1 : -1;
-      result.py = base[0] + (planeCentre - old[0]) * scale * flipped;
-      result.px = base[1] + (slope[0] - oldSlope[0]) * flipped;
-      result.pz = base[2] + (slope[2] - oldSlope[2]) * flipped;
+      // The field was measured on its own instrument, whose shell may curve differently.
+      const home = tablesFor(profile, this.port)[source.side], outward = source.side === 'top' ? 1 : -1;
+      const planeAt = (x, z) => source.plane.a * z + source.plane.b * x + (source.plane.c - source.rimZ) / radius;
+      result.contour = contourTable(source.boundary, centre, row[5], row[4], radius);
+      const outline = angle => outlineAt(result.contour, angle / TAU * result.contour.length)[0];
+      Object.assign(result, this.sunkenPlane(result, outline, angle => {
+        const r = outline(angle) * row[4], x = centre[0] + Math.cos(angle + row[5]) * r, z = centre[1] + Math.sin(angle + row[5]) * r;
+        return (planeAt(x, z) - shellAt(home, x, z)[0]) * outward * scale;
+      }));
       result.N = unit([-result.px, 1, -result.pz]);
       const rotatedU = rotate(sourceVector(source.frame.U), c, s);
       result.U = unit(rotatedU.map((v, i) => v - result.N[i] * dot(rotatedU, result.N)));
@@ -134,9 +204,8 @@ export class HandpanSurface {
       const offset = rotate([(source.frame.O[1] / radius - centre[0]) * scale, 0,
         (source.frame.O[0] / radius - centre[1]) * scale], c, s);
       result.O = [f.x + offset[0], result.py + result.px * offset[0] + result.pz * offset[2], f.z + offset[2]];
-      result.contour = contourTable(source.boundary, centre, row[5], row[4], radius);
       result.shoulder = Math.max(0.009, Math.min(0.065,
-        4 * (22 / radius) * Math.abs(planeCentre - old[0]) / (row[4] * row[6]))) * scale;
+        4 * (22 / radius) * Math.abs(planeAt(...centre) - shellAt(home, ...centre)[0]) / (row[4] * row[6]))) * scale;
       const factor = scale / radius, dome = shape === 'dome';
       if (dome && source.tier1) {
         const k = source.tier2 ? Math.min(source.tier2.Ru / source.tier1.Ru, source.tier2.Rv / source.tier1.Rv) : 0;
@@ -152,6 +221,9 @@ export class HandpanSurface {
           (source.dimple?.depth || source.h1 || 6) * factor, 0, !dome));
       }
     } else {
+      const aspect = f.aspect ?? 0.82;
+      Object.assign(result, this.sunkenPlane(result,
+        angle => 1 / Math.hypot(Math.cos(angle) / aspect, Math.sin(angle)), () => -CUSTOM_DEPTH));
       result.N = unit([-result.px, 1, -result.pz]);
       result.U = unit([result.cos, result.px * result.cos + result.pz * result.sin, result.sin]);
       result.V = cross(result.N, result.U); result.O = [f.x, result.py, f.z];
@@ -176,9 +248,8 @@ export class HandpanSurface {
       let outer, slope = 0;
       if (f.contour) {
         const at = ((Math.atan2(v, u) / TAU + 1) % 1) * f.contour.length;
-        const a = Math.floor(at), b = (a + 1) % f.contour.length;
-        outer = f.contour[a] + (f.contour[b] - f.contour[a]) * (at - a);
-        slope = (f.contour[b] - f.contour[a]) * f.contour.length / TAU;
+        [outer, slope] = outlineAt(f.contour, at);
+        slope *= f.contour.length / TAU;
       } else {
         const aspect = f.aspect ?? 0.82, theta = Math.atan2(v, u);
         outer = 1 / Math.hypot(Math.cos(theta) / aspect, Math.sin(theta));

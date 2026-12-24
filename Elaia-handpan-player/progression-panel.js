@@ -4,39 +4,41 @@ import {
   describeProgression, familiarSong, signatureOf,
 } from './progressions.mjs';
 import { voiceSequence } from './voicings.mjs';
+import { RHYTHMS, DEFAULT_RHYTHM, SPEEDS, rhythmSteps } from './rhythms.mjs';
 import { chordName, chordFullName } from './spelling.mjs';
 import { loadStorage } from './model.mjs';
 
 const STORAGE_KEY = 'elaia.progression.v1';
-const STEP_MS = { slow: 700, medium: 480, fast: 320 };
-const STEPS = { 3: [0, 1, 2, 1], 4: [0, 1, 2, 3] };
 const QUALITIES = { '': 'Any', minor: 'Minor', major: 'Major', open: 'Open' };
 const LENGTHS = [2, 3, 4], SIZES = [3, 4], REMEMBERED = 40, SWAPS = 4;
+const LATE_MS = 400; // Later than this, pick the beat up again instead of rushing after it.
 const $ = id => document.getElementById(id);
 
 export class ProgressionPanel {
   /** @param {object} app the player: layout, audio boot, scheduling and note labels */
   constructor(app) {
     this.app = app;
-    this.wish = { mood: 'melancholic', length: 4, size: 3, speed: 'medium', qualities: ['', '', '', ''] };
-    this.ids = []; this.past = []; this.recent = [];
+    this.wish = { mood: 'melancholic', length: 4, size: 3, speed: 'medium', rhythm: DEFAULT_RHYTHM, qualities: ['', '', '', ''] };
+    this.ids = []; this.basses = []; this.past = []; this.recent = [];
     this.looping = false; this.active = null; this.selected = null;
     this.restore(); this.bind();
   }
 
   restore() {
     try {
-      const { wish = {}, ids = [] } = loadStorage(localStorage, STORAGE_KEY, {}) || {};
+      const { wish = {}, ids = [], basses = [] } = loadStorage(localStorage, STORAGE_KEY, {}) || {};
       if (wish.mood in MOODS) this.wish.mood = wish.mood;
       if (LENGTHS.includes(wish.length)) this.wish.length = wish.length;
       if (SIZES.includes(wish.size)) this.wish.size = wish.size;
-      if (wish.speed in STEP_MS) this.wish.speed = wish.speed;
+      if (Object.hasOwn(SPEEDS, wish.speed)) this.wish.speed = wish.speed;
+      if (Object.hasOwn(RHYTHMS, wish.rhythm)) this.wish.rhythm = wish.rhythm;
       if (Array.isArray(wish.qualities)) this.wish.qualities = this.wish.qualities.map((_, i) => (wish.qualities[i] in QUALITIES ? wish.qualities[i] : ''));
       if (Array.isArray(ids)) this.ids = ids.filter(id => typeof id === 'string');
+      if (Array.isArray(basses)) this.basses = basses;
     } catch { /* A blocked or damaged store only loses the last idea. */ }
   }
 
-  remember() { this.app.writeStorage(STORAGE_KEY, { wish: this.wish, ids: this.ids }); }
+  remember() { this.app.writeStorage(STORAGE_KEY, { wish: this.wish, ids: this.ids, basses: this.basses }); }
 
   bind() {
     const choose = (attr, apply) => document.querySelectorAll(`[data-${attr}]`).forEach(button => {
@@ -45,7 +47,8 @@ export class ProgressionPanel {
     choose('mood', mood => { this.wish.mood = mood; this.newIdea(); });
     choose('chords', length => { this.wish.length = +length; this.newIdea(); });
     choose('voices', size => { this.wish.size = +size; this.refresh(); });
-    choose('speed', speed => { this.wish.speed = speed; this.remember(); this.render(); });
+    choose('speed', speed => { this.wish.speed = speed; this.keepTime(); });
+    choose('rhythm', rhythm => { this.wish.rhythm = rhythm; this.keepTime(); });
     $('progression-new').onclick = () => this.newIdea();
     $('progression-back').onclick = () => this.back();
     $('progression-play').onclick = () => (this.looping ? this.app.damp() : this.start());
@@ -53,24 +56,35 @@ export class ProgressionPanel {
 
   get notes() { return this.app.layout.fields.filter(f => f.midi !== null); }
   name(chord) { return chordName(chord, this.app.flats); }
+  /** What a search needs to know: the player's choices and the low notes in use. */
+  get request() { return { ...this.wish, low: this.app.lowNotes }; }
+  lowsIn(notes) { return notes.filter(n => this.app.lowNotes.includes(n.midi)); }
+
+  /** A new rhythm or speed starts with the chord that is sounding. */
+  keepTime() {
+    this.remember(); this.render();
+    if (!this.looping) return;
+    const from = this.active ?? 0;
+    this.app.cancelStrum(); this.start(from);
+  }
 
   /** Rebuild the chords for the current instrument; a loop it cannot play is replaced. */
   sync() {
     this.palette = this.notes.length ? chordPalette(this.notes, this.wish.size) : [];
-    this.home = this.palette.length ? findHome(this.palette, this.notes, this.wish.mood) : null;
+    this.home = this.palette.length ? findHome(this.palette, this.notes, this.wish.mood, this.app.lowNotes) : null;
     this.chords = this.ids.map(id => this.palette.find(c => c.id === id));
     if (this.chords.length !== this.wish.length || this.chords.includes(undefined)) {
       let idea = pickProgression(this.ideas(), this.recent);
       if (!idea) { this.wish.qualities.fill(''); idea = pickProgression(this.ideas(), this.recent); }
       this.chords = idea?.chords || []; this.past = []; this.selected = null;
-      this.ids = this.chords.map(c => c.id);
+      this.ids = this.chords.map(c => c.id); this.basses = [];
     }
-    this.shapes = this.chords.length ? voiceSequence(this.chords, this.notes) : [];
-    this.shown = { ids: this.ids, wish: { ...this.wish, qualities: [...this.wish.qualities] } };
+    this.shapes = this.chords.length ? voiceSequence(this.chords, this.notes, this.app.lowNotes, this.basses) : [];
+    this.shown = { ids: this.ids, basses: this.basses, wish: { ...this.wish, qualities: [...this.wish.qualities] } };
     this.render();
   }
 
-  ideas() { return findProgressions(this.notes, this.wish); }
+  ideas() { return findProgressions(this.notes, this.request); }
 
   /** Offer another loop; false when the minor and major choices rule out every one. */
   newIdea() {
@@ -86,9 +100,9 @@ export class ProgressionPanel {
   }
 
   /** Put a new sequence in place, keeping the music going if it was playing. */
-  change(ids, { undoable = true } = {}) {
+  change(ids, { undoable = true, basses = [] } = {}) {
     if (undoable && this.ids.length) this.past = [...this.past, this.shown].slice(-REMEMBERED);
-    this.ids = ids; this.refresh();
+    this.ids = ids; this.basses = basses; this.refresh();
   }
 
   refresh() {
@@ -101,21 +115,26 @@ export class ProgressionPanel {
   back() {
     const previous = this.past.pop();
     if (!previous) return;
-    this.wish = { ...previous.wish, qualities: [...previous.wish.qualities], speed: this.wish.speed };
-    this.selected = null; this.change(previous.ids, { undoable: false });
+    this.wish = { ...previous.wish, qualities: [...previous.wish.qualities], speed: this.wish.speed, rhythm: this.wish.rhythm };
+    this.selected = null; this.change(previous.ids, { undoable: false, basses: previous.basses });
   }
 
   setQuality(index, quality) {
     this.wish.qualities[index] = quality;
     if (!quality || this.chords[index].quality === quality) { this.remember(); this.render(); return; }
-    const [best] = replacementsFor(this.chords, index, this.notes, this.wish, quality);
+    const [best] = replacementsFor(this.chords, index, this.notes, this.request, quality);
     if (best) this.swap(index, best.id);
     else if (!this.newIdea()) { this.wish.qualities[index] = ''; this.remember(); this.render(); }
   }
 
   swap(index, id) {
-    const ids = [...this.ids]; ids[index] = id;
-    this.change(ids);
+    this.change(this.ids.with(index, id), { basses: this.ids.map((_, i) => (i === index ? null : this.basses[i] ?? null)) });
+    if (!this.looping) this.audition(index);
+  }
+
+  /** Stand one chord on another of its low notes. */
+  setBass(index, midi) {
+    this.change(this.ids, { basses: this.ids.map((_, i) => (i === index ? midi : this.basses[i] ?? null)) });
     if (!this.looping) this.audition(index);
   }
 
@@ -125,7 +144,7 @@ export class ProgressionPanel {
     if (!this.looping) await this.app.playNotes(this.shapes[index]);
   }
 
-  async start() {
+  async start(from = 0) {
     const app = this.app;
     if (!this.chords.length) return;
     if (app.demo) app.audio.damp();
@@ -134,15 +153,26 @@ export class ProgressionPanel {
     this.looping = true; this.render();
     if (!await app.boot()) { if (generation === app.playGeneration) this.stopped(); return; }
     await Promise.all(this.shapes.flat().map(note => app.audio.prepare(note.id)));
-    if (generation === app.playGeneration) this.bar(0, generation);
+    if (generation === app.playGeneration) this.bar(from, generation);
   }
 
-  bar(index, generation) {
-    const notes = this.shapes[index], step = STEP_MS[this.wish.speed], order = STEPS[notes.length];
-    this.active = index; this.app.focus(notes.map(n => n.id)); this.render();
-    order.forEach((voice, beat) => this.app.schedule(
-      () => this.app.play(notes[voice].id, beat ? 0.46 : 0.6, 0.14, { automatic: true }), beat * step, generation));
-    this.app.schedule(() => this.bar((index + 1) % this.chords.length, generation), order.length * step, generation);
+  /** Play one chord in the chosen rhythm, then the next, on a clock that does not drift. */
+  bar(index, generation, at = performance.now()) {
+    const { app } = this, now = performance.now();
+    if (now - at > LATE_MS) at = now;
+    const notes = this.shapes[index], stepMs = RHYTHMS[this.wish.rhythm].stepMs * SPEEDS[this.wish.speed];
+    const steps = rhythmSteps(this.wish.rhythm, notes, { lows: this.lowsIn(notes).length, last: index === this.chords.length - 1 });
+    this.active = index; app.focus(notes.map(n => n.id)); this.render();
+    steps.forEach(({ hits }, i) => app.schedule(() => {
+      this.markStep(i);
+      for (const { note, velocity } of hits) {
+        const touch = velocity * (0.94 + Math.random() * 0.12); // Hands are never perfectly even.
+        if (note) app.play(note.id, touch, 0.14, { automatic: true });
+        else app.audio.tak(touch, i % 2 ? 0.4 : -0.4);
+      }
+    }, at + i * stepMs - now, generation));
+    const next = at + steps.length * stepMs;
+    app.schedule(() => this.bar((index + 1) % this.chords.length, generation, next), next - now, generation);
   }
 
   /** Called by the player whenever its scheduled notes are cancelled. */
@@ -152,8 +182,8 @@ export class ProgressionPanel {
   }
 
   render() {
-    const { mood, length, size, speed } = this.wish;
-    for (const [attr, value] of Object.entries({ mood, chords: length, voices: size, speed })) {
+    const { mood, length, size, speed, rhythm } = this.wish;
+    for (const [attr, value] of Object.entries({ mood, chords: length, voices: size, speed, rhythm })) {
       document.querySelectorAll(`[data-${attr}]`).forEach(button => {
         const active = button.dataset[attr] === String(value);
         button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active));
@@ -165,7 +195,7 @@ export class ProgressionPanel {
     $('progression-play').classList.toggle('active', this.looping);
     $('progression-play-label').textContent = this.looping ? 'Stop' : 'Play loop';
     if (!playable) return;
-    this.renderSlots(); this.renderDetail();
+    this.renderSlots(); this.renderDetail(); this.renderRhythm();
     const song = familiarSong(this.chords, this.home);
     $('progression-story').textContent = describeProgression(this.chords, this.home, c => this.name(c))
       + (song ? ` Same shape as ${song}.` : '');
@@ -194,13 +224,13 @@ export class ProgressionPanel {
   }
 
   renderSlot(slot, index) {
-    const [button, select] = slot.children, chord = this.chords[index], notes = this.shapes[index];
+    const [button, select] = slot.children, chord = this.chords[index], notes = this.shapes[index], lows = this.lowsIn(notes);
     const label = `${chordFullName(chord, this.app.flats)}: ${notes.map(n => this.app.note(n.midi)).join(', ')}`;
     if (button.getAttribute('aria-label') !== `Play ${label}`) {
       button.setAttribute('aria-label', `Play ${label}`); button.title = label;
       const line = (tag, className, text) => Object.assign(document.createElement(tag), { className, textContent: text });
       button.replaceChildren(line('b', '', this.name(chord)), line('span', 'progression-quality', chord.quality),
-        ...notes.map(n => line('span', `progression-note ${n.side}`, this.app.note(n.midi))));
+        ...[...notes].reverse().map(n => line('span', `progression-note ${n.side}${lows.includes(n) ? ' low' : ''}`, this.app.note(n.midi))));
     }
     button.classList.toggle('long', this.name(chord).length > 4);
     button.classList.toggle('sounding', this.active === index);
@@ -209,12 +239,33 @@ export class ProgressionPanel {
     if (select.value !== this.wish.qualities[index]) select.value = this.wish.qualities[index];
   }
 
+  /** The rhythm as a row of dots: low notes, higher notes, slaps, and touches. */
+  renderRhythm() {
+    const { rhythm } = this.wish, index = this.active ?? 0, notes = this.shapes[index], container = $('rhythm-steps');
+    const lows = this.lowsIn(notes).length, last = this.active === this.chords.length - 1;
+    $('rhythm-hint').textContent = RHYTHMS[rhythm].hint;
+    const key = `${rhythm} ${notes.length} ${lows} ${last}`;
+    if (container.dataset.key !== key) {
+      container.dataset.key = key;
+      const steps = rhythmSteps(rhythm, notes, { lows, last });
+      container.replaceChildren(...steps.map(({ group, hits }, i) => {
+        const dot = document.createElement('i');
+        dot.className = `${hits[0]?.kind || 'rest'}${i && steps[i - 1].group !== group ? ' group' : ''}`;
+        return dot;
+      }));
+    }
+    if (this.active === null) this.markStep(-1);
+  }
+
+  markStep(index) { [...$('rhythm-steps').children].forEach((dot, i) => dot.classList.toggle('now', i === index)); }
+
   renderDetail() {
     const index = this.selected, detail = $('progression-swaps');
     $('progression-hint').textContent = index === null
       ? 'Tap a chord to hear or swap it, or pick minor or major under it.'
       : `Instead of ${chordFullName(this.chords[index], this.app.flats)}, try:`;
-    const options = index === null ? [] : replacementsFor(this.chords, index, this.notes, this.wish).slice(0, SWAPS);
+    const options = index === null ? [] : replacementsFor(this.chords, index, this.notes, this.request).slice(0, SWAPS);
+    this.renderBasses(index);
     const key = `${index} ${this.app.flats} ${options.map(c => c.id + c.type.sym).join(' ')}`;
     if (detail.dataset.key === key) return;
     detail.dataset.key = key;
@@ -223,6 +274,22 @@ export class ProgressionPanel {
       button.textContent = this.name(chord);
       button.setAttribute('aria-label', `Use ${chordFullName(chord, this.app.flats)} instead`);
       button.onclick = () => this.swap(index, chord.id);
+      return button;
+    }));
+  }
+
+  /** The low notes the selected chord can stand on, when there is a choice. */
+  renderBasses(index) {
+    const chord = this.chords[index], deepest = this.shapes[index]?.[0].midi;
+    const fitting = chord ? this.app.lowNotes.filter(midi => chord.pcs.includes(midi % 12)) : [];
+    const options = fitting.length > 1 ? fitting : [];
+    $('progression-basses').hidden = !options.length;
+    $('progression-bass-notes').replaceChildren(...options.map(midi => {
+      const button = document.createElement('button'), name = this.app.note(midi);
+      button.className = `low-chip ${this.notes.find(n => n.midi === midi).side}`; button.textContent = name;
+      button.classList.toggle('active', midi === deepest); button.setAttribute('aria-pressed', String(midi === deepest));
+      button.setAttribute('aria-label', `Stand ${this.name(chord)} on ${name}`);
+      button.onclick = () => this.setBass(index, midi);
       return button;
     }));
   }

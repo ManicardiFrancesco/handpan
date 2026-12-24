@@ -10,7 +10,10 @@ import { HandpanSurface } from '../Elaia-handpan-player/surface.mjs';
 import { sampleFor } from '../Elaia-handpan-player/sample-player.mjs';
 import { findChords } from '../src/theory/chords.js';
 import { chordArpeggio, demoFields } from '../Elaia-handpan-player/playback.mjs';
-import { compactVoicing, voiceSequence } from '../Elaia-handpan-player/voicings.mjs';
+import { compactVoicing, voiceSequence, lowFields, lowSupport } from '../Elaia-handpan-player/voicings.mjs';
+import { RHYTHMS, rhythmSteps } from '../Elaia-handpan-player/rhythms.mjs';
+import { encodeNormals } from '../Elaia-handpan-player/normal-map.mjs';
+import { MESHES, shellMesh } from '../Elaia-handpan-player/shell-mesh.mjs';
 import { usesFlats, chordName } from '../Elaia-handpan-player/spelling.mjs';
 import {
   MOODS, chordPalette, findHome, findProgressions, pickProgression, replacementsFor,
@@ -395,5 +398,87 @@ check(pickProgression(ideas.slice(0, 1), [signatureOf(ideas[0].chords)]) === ide
 const swaps = replacementsFor(zombie.chords, 2, pygmy17, wish);
 check(swaps.every(c => !['Ab', 'Db', 'Eb'].includes(c.plainSymbol)) && swaps[0].quality !== 'open', 'Replacements skip the current chord and its neighbours and lead with minor or major');
 check(replacementsFor(zombie.chords, 2, pygmy17, wish, 'minor').every(c => c.quality === 'minor'), 'Replacements honour a minor request');
+
+// Low notes carry the chords.
+const lowOf = fields => midisOf(lowFields(fields));
+assert.deepEqual(lowOf(pygmy17), [41, 48, 51]); assertions++;
+assert.deepEqual(lowOf(presetFields('ayasa-d-kurd-13')), [50]); assertions++;
+assert.deepEqual(lowOf([{ midi: 60, side: 'top' }, { midi: null }, { midi: 64, side: 'top' }]), [60]); assertions++;
+assert.deepEqual(lowOf([]), []); assertions++;
+const low17 = lowOf(pygmy17), standing = (symbol, low = low17, fields = pygmy17) => midisOf(compactVoicing(chordOf(fields, symbol), fields, low));
+assert.deepEqual(standing('Fm'), [41, 56, 60]); assertions++;
+assert.deepEqual(standing('Eb'), [51, 55, 58]); assertions++;
+check(standing('Cm')[0] === 48 && standing('Db')[0] === 41 && low17.includes(standing('Ab')[0]), 'A chord without its root down low stands on another of its notes');
+check(standing('Fm7').filter(m => low17.includes(m)).length === 2, 'Four-note chords use two low notes when they can');
+assert.deepEqual(standing('Fm', []), [53, 56, 60]); assertions++;
+check(standing('Fm', [48, 51])[0] === 48, 'A low note left out is replaced by the next one that fits');
+check(standing('Gdim').every(m => m > 52), 'A chord with no low note keeps its compact shape');
+check(lowSupport(chordOf(pygmy17, 'Fm'), low17) === 2 && lowSupport(chordOf(pygmy17, 'Db'), low17) === 1 && lowSupport(chordOf(pygmy17, 'Gdim'), low17) === 0, 'Low support tells root, third or fifth, and none apart');
+for (const fields of [pygmy17, pygmy16]) for (const mood of Object.keys(MOODS)) for (const size of [3, 4]) {
+  const low = lowOf(fields), best = findProgressions(fields, { mood, length: 4, size, low }).slice(0, 8);
+  for (const { chords } of best) {
+    const shapes = voiceSequence(chords, fields, low);
+    check(shapes.every(shape => low.includes(shape[0].midi)), `Every chord of the best ${mood} F2 Pygmy loops stands on a low note`);
+    check(new Set(shapes.map(shape => shape[0].midi)).size > 1, 'Its low notes change along the loop');
+  }
+}
+const [lowLoop] = findProgressions(pygmy17, { ...wish, low: low17 });
+check(voiceSequence([chordOf(pygmy17, 'Fm'), ...lowLoop.chords.slice(1)], pygmy17, low17, [48])[0][0].midi === 48, 'A chosen low note is respected');
+check(voiceSequence(lowLoop.chords, pygmy17, low17, [49])[0][0].midi === 41, 'An impossible choice falls back to the best shape');
+
+// Rhythms.
+const fm3 = compactVoicing(chordOf(pygmy17, 'Fm'), pygmy17, low17), fm4 = compactVoicing(chordOf(pygmy17, 'Fm7'), pygmy17, low17);
+const beats = id => { const groups = []; rhythmSteps(id, fm3).forEach(({ group }) => { groups[group] = (groups[group] || 0) + 1; }); return groups.join('+'); };
+assert.deepEqual(['five-seven', 'seven-eight', 'five-eight', 'tresillo', 'six-eight'].map(beats), ['5+7', '2+2+3+2+2+3', '3+2+3+2', '3+3+2+3+3+2', '3+3+3+3']); assertions++;
+for (const id of Object.keys(RHYTHMS)) for (const notes of [fm3, fm4]) for (const lows of [0, 1, 2]) {
+  const steps = rhythmSteps(id, notes, { lows }), turn = rhythmSteps(id, notes, { lows, last: true });
+  const used = new Set(steps.flatMap(s => s.hits).map(h => h.note).filter(Boolean));
+  check(steps[0].hits[0].note === notes[0] && notes.every(n => used.has(n)), `${id} opens on the lowest note and plays the whole chord`);
+  check(turn.length === steps.length, `${id} keeps its length on the way back`);
+  check([...steps, ...turn].flatMap(s => s.hits).every(h => h.velocity > 0 && h.velocity < 1 && (h.note ? notes.includes(h.note) : ['slap', 'ghost'].includes(h.kind))), `${id} only plays the chord, slaps, and touches`);
+}
+assert.deepEqual(rhythmSteps('even', fm3).map(s => fm3.indexOf(s.hits[0].note)), [0, 1, 2, 1]); assertions++;
+check(rhythmSteps('five-seven', fm4, { lows: 2 })[5].hits[0].note === fm4[1], 'The second accent moves to the other low note');
+
+// Tone fields are hammered into the shell: nothing but a dome may stand out of one.
+function highestRelief(layout) {
+  const surface = new HandpanSurface(layout);
+  let highest = -Infinity, id = null;
+  for (const f of surface.fields) for (let i = 0; i < 90; i++) for (let r = 0.3; r < 1; r += 0.1) {
+    const angle = i / 90 * Math.PI * 2, x = f.x + Math.cos(angle) * r * f.size, z = f.z + Math.sin(angle) * r * f.size;
+    if (Math.hypot(x, z) > 0.99 || Math.hypot(x - f.O[0], z - f.O[2]) < f.coreReach * 1.35) continue;
+    const relief = (surface.sample(x, z, f.side, false)[1] - surface.base(x, z, f.side)[0]) * (f.side === 'top' ? 1 : -1);
+    if (relief > highest) { highest = relief; id = f.id; }
+  }
+  return { highest, id };
+}
+for (const preset of PRESETS) {
+  const layout = createLayout(preset), stock = highestRelief(layout);
+  check(stock.highest < 0.001, `${preset.id} has no raised tone field: ${stock.id} stands out by ${stock.highest}`);
+}
+const wandering = createLayout(PRESETS.find(p => p.id === 'f2-low-pygmy-17'));
+for (const distance of [0.35, 0.55, 0.75]) {
+  // Whatever a player drags, resizes, or adds must stay sunken too.
+  const layout = { ...wandering, fields: wandering.fields.filter((_, i) => i % 4 === 1).map((f, i) => ({ ...f,
+    x: Math.cos(i * 1.7) * distance, z: Math.sin(i * 1.7) * distance, angle: i, size: f.size * 1.15 }))
+    .concat({ id: 'custom', midi: 62, side: 'top', x: 0, z: -distance, size: 0.24, angle: 0.4, aspect: 0.82 }) };
+  const moved = highestRelief(layout);
+  check(moved.highest < 0.001, `Moved and added fields stay sunken at ${distance}: ${moved.id} stands out by ${moved.highest}`);
+}
+
+// Surface detail.
+const detailSurface = new HandpanSurface(createLayout(PRESETS.find(p => p.id === 'f2-low-pygmy-17')));
+const whole = encodeNormals(detailSurface, 'bottom', 64, { left: 0, top: 0, right: 64, bottom: 64 });
+const part = encodeNormals(detailSurface, 'bottom', 64, { left: 8, top: 20, right: 40, bottom: 22 });
+assert.deepEqual([...part.subarray(0, 128)], [...whole.subarray((20 * 64 + 8) * 4, (20 * 64 + 40) * 4)]); assertions++;
+const ding = detailSurface.fields[0], shoulder = Array.from({ length: 720 }, (_, i) => {
+  const angle = i / 720 * Math.PI * 2, r = ding.size * 0.86;
+  return detailSurface.sample(ding.x + Math.cos(angle) * r, ding.z + Math.sin(angle) * r, 'top').slice(3);
+});
+const turns = shoulder.map((n, i) => Math.hypot(...n.map((v, k) => v - shoulder[(i + 1) % 720][k])));
+check(Math.max(...turns) < 0.02, `The shoulder of a note curves without facets: ${Math.max(...turns)}`);
+const usual = shellMesh(detailSurface, MESHES.desktop), fine = shellMesh(detailSurface, MESHES.fine), small = shellMesh(detailSurface, MESHES.small);
+check(fine.indices.length > usual.indices.length * 1.5 && small.vertices.length / 9 < 65_536, 'Fine meshes add detail; small ones fit 16-bit indices');
+check(fine.indices.reduce((a, b) => Math.max(a, b), 0) < fine.vertices.length / 9 && fine.vertices.every(Number.isFinite), 'Every fine triangle points at a real vertex');
 
 console.log(`Elaia model: ${assertions} assertions passed across ${PRESETS.length} presets, custom layouts, concert pitch, transpose, sharing, placement, and malformed inputs.`);

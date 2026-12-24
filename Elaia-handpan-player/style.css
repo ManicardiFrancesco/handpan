@@ -163,6 +163,28 @@ body:not(.advanced)[data-play-tab=progressions] :is(.panel-intro,.demo-controls,
 .progression-hint { color:var(--muted); font-size:11px; line-height:1.6; margin-top:10px }
 .progression-swaps { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; margin-top:8px }
 .progression-swaps .chord-chip { padding:4px 2px; font-size:12px }
+.progression-note.low { min-width:34px; margin-top:3px; padding:1px 6px; border-radius:7px; background:#dfc19a1f; color:var(--accent); font-size:12px; font-weight:600; text-align:center }
+.progression-note.low.bottom { background:#67b8f01f; color:#9acbf2 }
+.progression-note.low + .progression-note.low { margin-top:1px }
+.low-notes { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 14px; color:var(--muted); font-size:11px }
+.low-chips { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px }
+.low-chip { min-width:42px; min-height:30px; padding:4px 9px; border:1px solid #ffffff12; border-radius:9px; background:none; color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums }
+.low-chip:hover { border-color:#dfc19a55; color:var(--text) }
+.low-chip.active { border-color:#dfc19a55; background:#dfc19a1f; color:var(--accent); font-weight:600 }
+.low-chip.bottom.active { border-color:#67b8f055; background:#67b8f01f; color:#9acbf2 }
+#progression-basses { margin:10px 0 0 }
+.rhythm-label { margin:18px 0 9px; color:var(--muted); font-size:11px; font-weight:400 }
+.rhythm-grid { grid-template-columns:repeat(4,minmax(0,1fr)) }
+.rhythm-grid button { min-height:36px; padding:4px 2px; font-size:11px }
+.rhythm-steps { display:flex; align-items:center; justify-content:space-between; height:16px; margin:12px 2px 0 }
+.rhythm-steps i { box-sizing:border-box; width:5px; height:5px; border-radius:50%; background:#c9cace }
+.rhythm-steps .low { width:10px; height:10px; background:var(--accent) }
+.rhythm-steps .slap { width:8px; height:8px; border:1.5px solid #c9cace; background:none }
+.rhythm-steps .ghost { width:3px; height:3px; background:#8a8b90 }
+.rhythm-steps .rest { width:3px; height:3px; background:#ffffff1a }
+.rhythm-steps .group { margin-left:7px }
+.rhythm-steps .now { box-shadow:0 0 0 3px #dfc19a66 }
+.rhythm-steps + .progression-hint { margin-top:6px }
 .bottom-bar { min-height:74px; margin:0 var(--gutter); display:flex; align-items:center; justify-content:space-between; gap:20px; border-top:1px solid var(--line) }
 .dock-slot { display:contents }
 .sound-controls,.ambience-control,.finish-control { display:flex; gap:14px; align-items:center }
@@ -387,7 +409,7 @@ kbd { font:10px var(--sans); color:#d5d6dc; background:#393b42; padding:1px 4px;
   .play-tabs button { min-height:44px; padding:6px 4px; font-size:12px }
   #play-chords-tab { display:block }
   body[data-play-tab=chords] #play-notes-tab { background:none; color:var(--muted) }
-  .chord-sizes button,.mood-grid button,.progression-options .segmented button,.progression-speed .segmented button,.progression-slot select { min-height:44px }
+  .low-chip,.chord-sizes button,.mood-grid button,.progression-options .segmented button,.progression-speed .segmented button,.progression-slot select { min-height:44px }
   .progression-options .segmented button { min-width:36px }
   .progression-slot select { font-size:16px }
   .progression-actions .icon-button { width:44px; height:44px }
