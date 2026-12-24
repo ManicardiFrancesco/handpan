@@ -43,6 +43,7 @@ jobs:
           - tests/elaia-antialiasing-browser.test.cjs
           - tests/elaia-arrangement-browser.test.cjs
           - tests/elaia-browser.test.cjs
+          - tests/elaia-finishes-browser.test.cjs
           - tests/elaia-progressions-browser.test.cjs
           - tests/elaia-specs-browser.test.cjs
           - tests/elaia-visibility-browser.test.cjs

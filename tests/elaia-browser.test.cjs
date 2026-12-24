@@ -103,6 +103,7 @@ function check(value, message) { assert.ok(value, message); count++; }
     const resetPlayed = () => page.evaluate(() => { window.playedFields = []; });
     const played = () => page.evaluate(() => playedFields);
     const waitPlayed = n => page.waitForFunction(n => playedFields.length >= n, n, { polling: 50 });
+    await page.click('#chord-card [data-level="easy"]');
     await resetPlayed();
     await page.click('.chord-chip[data-chord="Bm"]');
     await waitPlayed(3);
@@ -112,9 +113,10 @@ function check(value, message) { assert.ok(value, message); count++; }
       const marked = [...document.querySelectorAll('.field-label.focused:not([hidden]),#bottom-overlay path.focused')].map(el => el.dataset.id);
       return __elaia.focusNotes?.size === 3 && [...new Set(marked)].sort().join() === [...__elaia.focusNotes].sort().join();
     }); count++;
-    await page.click('[data-chord-size="4"]');
-    check(await page.evaluate(() => __elaia.chords.length > 0 && __elaia.chords.every(c => c.notes.length === 4) && !__elaia.focusNotes), 'Four-note chords list exactly four notes and clear the previous marks');
-    await page.click('[data-chord-size="all"]');
+    await page.click('#chord-card [data-sound="rich"]');
+    check(await page.evaluate(() => __elaia.chords.length > 0 && __elaia.chords.every(c => !['', 'm'].includes(c.type.sym)) && !__elaia.focusNotes), 'Rich chords leave out plain ones and clear the previous marks');
+    await page.click('#chord-card [data-sound="plain"]');
+    await page.click('#chord-sweep');
     check(await page.locator('.chord-chip[data-chord="Bm"]').count() === 1, 'B minor has one compact all-register chord button');
     await resetPlayed();
     await page.click('.chord-chip[data-chord="Bm"]');
@@ -428,7 +430,7 @@ function check(value, message) { assert.ok(value, message); count++; }
     check(await page.evaluate(() => __elaia.renderer.positions.filter(p => p.visible && p.field.side === 'bottom').length === 9), 'All nine bottom fields are visible in a 21-note layout');
     if (await page.evaluate(() => __elaia.advanced)) await page.click('#advanced-btn');
     await page.click('[data-view="top"]'); await waitView();
-    await page.click('[data-finish="ember"]');
+    await page.click('#finish-btn'); await page.click('[data-finish="ember"]'); await page.click('#finish-close');
     await page.screenshot({ path: path.join(ARTIFACTS, 'elaia-21-notes.png'), fullPage: true, timeout: 90_000 });
     await page.click('#scale-btn'); await page.fill('#scale-search', 'D Aegean 18');
     await page.locator('.scale-option').click();

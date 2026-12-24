@@ -132,7 +132,8 @@ const check = (value, message) => { assert.ok(value, message); count++; };
     const visible = await strikePixels(page, { ...partialCamera, pitch: -1.32, rotate: true });
     check(visible.yellow > 500 && visible.blue < visible.changed * 0.01 && visible.warmPreserved, 'Exposing the note retains its warm glow');
     await page.evaluate(() => __elaia.damp());
-    await page.click('[data-chord-size="all"]');
+    // A short shape: the low voice still glows when the last one has sounded.
+    await page.click('#chord-card [data-level="easy"]');
     const partialChord = await page.evaluate(() => {
       for (const chord of __elaia.chords) {
         if (chord.notes.some(n => n.id === 'n12')) {
@@ -147,6 +148,7 @@ const check = (value, message) => { assert.ok(value, message); count++; };
     check(partialVoices.yellow > 500 && partialVoices.blue > 100 && partialVoices.warmPreserved,
       'An actual chord keeps visible voices yellow while the partly hidden bottom voice glows blue');
     await page.evaluate(() => __elaia.damp());
+    await page.click('#chord-sweep');
     const clickable = await page.evaluate(async () => {
       const { clone, transposeLayout } = await import(new URL('model.mjs', location.href).href);
       const { addToneField } = await import(new URL('arrangement.mjs', location.href).href);
@@ -296,7 +298,7 @@ const check = (value, message) => { assert.ok(value, message); count++; };
     await mobile.setViewportSize({ width: 390, height: 844 });
     await mobile.locator('#advanced-btn').tap();
     await mobile.locator('[data-play-tab="chords"]').tap();
-    await mobile.locator('[data-chord-size="all"]').tap();
+    await mobile.locator('#chord-sweep').tap();
     const mobileChord = await mobile.evaluate(() => {
       for (const chord of __elaia.chords) {
         const hidden = chord.notes.at(-1);

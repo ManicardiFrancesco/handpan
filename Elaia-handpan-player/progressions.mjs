@@ -8,10 +8,15 @@
  */
 import { pc } from '../src/model/notes.js';
 import { findChords } from '../src/theory/chords.js';
-import { lowSupport } from './voicings.mjs';
+import { chordShape, lowSupport } from './voicings.mjs';
+import { DEFAULT_CHOICE, fitsSound, isPlain } from './chord-choice.mjs';
 
-const QUALITY = { '': 'major', m: 'minor', sus4: 'open', sus2: 'open' };
-const RICHER = { '': ['maj7', '7', 'add9', '6'], m: ['m7', 'madd9', 'm6'], sus4: ['7sus4'], sus2: [] };
+// The chords loops are made of, plain ones first and each richer form after the more usual ones.
+const FORMS = {
+  major: ['', 'maj7', '7', 'add9', 'maj9', '9', '6'],
+  minor: ['m', 'm7', 'm9', 'madd9', 'm6'],
+  open: ['sus4', 'sus2', '7sus4'],
+};
 const LETTER = { major: 'M', minor: 'm', open: 's' };
 
 // Degree = semitones above home + quality. Higher values appear more often.
@@ -20,6 +25,8 @@ const DEGREES = {
   major: { '0M': 3, '5M': 2.5, '7M': 2.5, '9m': 2.5, '2m': 2, '4m': 1.5, '10M': 1, '2M': 1, '5m': 0.5, '7m': 0.5, '11m': 0.3 },
 };
 DEGREES.open = { ...DEGREES.major, ...DEGREES.minor };
+// Suspended chords lean on to the next chord; on the fifth above home that is their usual job.
+const OPEN_DEGREES = { '7s': 2, '0s': 1.5, '5s': 1.5 }, OTHER_OPEN = 0.5;
 
 export const MOODS = {
   melancholic: { label: 'Melancholic', home: 'minor', prefers: { '8M': 0.5, '5m': 1.5, '7m': 1, '10M': -0.5 } },
@@ -55,40 +62,56 @@ const FEEL = {
     '10M': 'loosens it', '2M': 'brightens it', '5m': 'casts a shadow', '7m': 'clouds over', '11m': 'hangs in the air' },
 };
 
-/** Major, minor and open (suspended) chords, optionally in four-note form. */
-export function chordPalette(notes, size = 3) {
+/**
+ * Major, minor and open (suspended) chords with a shape at the chosen level.
+ * @param {Array} notes the fields chords may use
+ * @param {{sound: string, level: string}} choice
+ */
+export function chordPalette(notes, { sound, level } = DEFAULT_CHOICE) {
   const all = findChords(notes);
-  const find = (root, sym) => all.find(c => c.root === root && c.type.sym === sym);
-  return all.filter(c => c.type.sym in QUALITY).map(triad => {
-    const { root, type: { sym } } = triad;
-    const richer = size === 4 && RICHER[sym].map(s => find(root, s)).find(Boolean);
-    return { ...(richer || triad), id: `${root}:${sym}`, quality: QUALITY[sym] };
-  });
+  return Object.entries(FORMS).flatMap(([quality, forms]) => forms.flatMap((sym, form) => all
+    .filter(c => c.type.sym === sym && fitsSound(c, sound) && chordShape(c, notes, level))
+    .map(c => ({ ...c, id: `${c.root}:${sym}`, quality, form }))));
+}
+
+const familyOf = chord => `${chord.root}:${chord.quality}`;
+const isHome = (chord, home) => familyOf(chord) === familyOf(home);
+const formsOf = (palette, chord) => palette.filter(c => familyOf(c) === familyOf(chord));
+
+/** The most usual form of each chord; next to plain chords, every second one is a richer form. */
+function usualForms(palette, place = 0) {
+  const families = [...new Set(palette.map(familyOf))].map(family => palette.filter(c => familyOf(c) === family));
+  return families.map(forms => (place % 2 && isPlain(forms[0]) && forms[1]) || forms[0]);
+}
+
+/** The chord with this id, or the closest form of it on offer. */
+export function resolveChord(id, palette) {
+  const [root, sym] = String(id).split(':'), quality = Object.keys(FORMS).find(q => FORMS[q].includes(sym));
+  return palette.find(c => c.id === id) || palette.find(c => c.root === +root && c.quality === quality);
 }
 
 const degreeOf = (chord, home) => pc(chord.root - home.root) + LETTER[chord.quality];
 
 /** The chord a loop rests on: the ding's when it suits the mood, else its closest relative. */
-export function findHome(palette, notes, mood, low = []) {
+export function findHome(palette, notes, mood) {
   const candidates = [MOODS[mood].home, 'minor', 'major', 'open']
-    .map(quality => palette.filter(c => c.quality === quality)).find(list => list.length) || [];
-  const score = home => palette.reduce((sum, c) => sum + (DEGREES[home.quality][degreeOf(c, home)] ?? 0), 0)
-    + (home.root === pc(notes[0].midi) ? 4 : 0) + (low.length ? LOW_VALUE[lowSupport(home, low)] * 2 : 0);
+    .map(quality => usualForms(palette).filter(c => c.quality === quality)).find(list => list.length) || [];
+  const score = home => usualForms(palette).reduce((sum, c) => sum + (DEGREES[home.quality][degreeOf(c, home)] ?? 0), 0)
+    + (home.root === pc(notes[0].midi) ? 4 : 0) + LOW_VALUE[lowSupport(home, notes)] * 2;
   return candidates.reduce((best, c) => (!best || score(c) > score(best) ? c : best), null);
 }
 
-function scoreProgression(chords, home, mood, low) {
+function scoreProgression(chords, home, mood, notes) {
   const { home: suited, prefers } = MOODS[mood];
-  // Open chords blur the minor/major contrast, so they come up on request or when little else fits.
-  const weigh = degree => (degree.endsWith(LETTER.open) ? -2 : DEGREES[home.quality][degree] ?? 0)
+  const weigh = degree => (degree.endsWith(LETTER.open) ? OPEN_DEGREES[degree] ?? OTHER_OPEN : DEGREES[home.quality][degree] ?? 0)
     + (suited === home.quality ? prefers[degree] ?? 0 : 0);
   const step = (from, to) => pc(to.root - from.root);
   const colour = chords.reduce((sum, c) => sum + weigh(degreeOf(c, home)), 0);
   const motion = chords.slice(1).reduce((sum, c, i) => sum + MOTION[step(chords[i], c)], 0);
-  const variety = (new Set(chords.map(c => c.id)).size - chords.length) * 3;
-  const depth = low.length ? chords.reduce((sum, c) => sum + LOW_VALUE[lowSupport(c, low)], 0) : 0;
+  const variety = (new Set(chords.map(familyOf)).size - chords.length) * 3;
+  const depth = chords.reduce((sum, c) => sum + LOW_VALUE[lowSupport(c, notes)], 0);
   return colour + motion + variety + depth + RETURN[step(chords.at(-1), chords[0])]
-    + (chords[0].id === home.id ? 3 : 0) + (familiarSong(chords, home) ? 2 : 0);
+    + (isHome(chords[0], home) ? 3 : 0) + (familiarSong(chords, home) ? 2 : 0);
 }
 
 /** A well-known song with the same sequence of degrees, if any. */
@@ -96,29 +119,32 @@ export function familiarSong(chords, home) {
   return FAMILIAR[chords.map(c => degreeOf(c, home)).join(' ')] || null;
 }
 
-const usualChords = palette => {
-  const tonal = palette.filter(c => c.quality !== 'open');
-  return tonal.length >= 3 ? tonal : palette;
+/** Open chords blur the minor/major contrast, so between plain ones they only help when little else fits. */
+const contrasting = chords => {
+  const tonal = chords.filter(c => c.quality !== 'open');
+  return tonal.length >= 3 ? tonal : chords;
 };
 
 /**
  * Every playable loop, best first.
- * @param {Array} notes layout fields with a pitch, ding first
- * @param {{mood:string, length:number, size:number, qualities:string[], low:number[]}} wish
- *   qualities holds 'minor', 'major', 'open' or '' (any) for each chord; low the midi of the low notes in use
+ * @param {Array} notes the fields chords may use, ding first
+ * @param {{mood:string, length:number, sound:string, level:string, qualities:string[]}} wish
+ *   qualities holds 'minor', 'major', 'open' or '' (any) for each chord
  */
-export function findProgressions(notes, { mood, length, size = 3, qualities = [], low = [] }) {
-  const palette = chordPalette(notes, size), home = palette.length ? findHome(palette, notes, mood, low) : null;
+export function findProgressions(notes, { mood, length, qualities = [], ...choice }) {
+  const palette = chordPalette(notes, { ...DEFAULT_CHOICE, ...choice }), home = palette.length ? findHome(palette, notes, mood) : null;
   if (!home) return [];
   const slots = Array.from({ length }, (_, i) => {
-    const pool = qualities[i] ? palette.filter(c => c.quality === qualities[i]) : usualChords(palette);
+    const forms = usualForms(palette, i), usual = forms.some(isPlain) ? contrasting(forms) : forms;
+    const pool = qualities[i] ? forms.filter(c => c.quality === qualities[i]) : usual;
     return i === 0 && pool.includes(home) ? [home] : pool;
   });
   // A loop never repeats a chord back to back, including across its restart.
+  const differ = (a, b) => !a || !b || familyOf(a) !== familyOf(b);
   const sequences = slots.reduce((partial, pool, i) => partial.flatMap(chords => pool
-    .filter(c => c.id !== chords.at(-1)?.id && (i < length - 1 || c.id !== chords[0]?.id))
+    .filter(c => differ(c, chords.at(-1)) && (i < length - 1 || differ(c, chords[0])))
     .map(c => [...chords, c])), [[]]);
-  return sequences.map(chords => ({ chords, home, score: scoreProgression(chords, home, mood, low) }))
+  return sequences.map(chords => ({ chords, home, score: scoreProgression(chords, home, mood, notes) }))
     .sort((a, b) => b.score - a.score);
 }
 
@@ -132,20 +158,25 @@ export function pickProgression(ideas, recent = [], random = Math.random) {
   return pool.find((_, i) => (ticket -= pool.length - i) < 0) || pool[0] || null;
 }
 
-/** Chords that can take one place in a loop, best fit first. */
-export function replacementsFor(chords, index, notes, { mood, size = 3, low = [] }, quality = '') {
-  const palette = chordPalette(notes, size), home = findHome(palette, notes, mood, low), n = chords.length;
-  const taken = [chords[index], chords[(index + 1) % n], chords[(index + n - 1) % n]].map(c => c.id);
-  return palette.filter(c => !taken.includes(c.id) && (!quality || c.quality === quality))
-    .map(chord => ({ chord, score: scoreProgression(chords.with(index, chord), home, mood, low) }))
+/**
+ * Chords that can take one place in a loop: the best others, then further forms of the same chord.
+ * @param {string} quality only 'minor', 'major', or 'open' chords, or '' for any
+ */
+export function replacementsFor(chords, index, notes, { mood, sound, level }, quality = '') {
+  const palette = chordPalette(notes, { sound, level }), home = findHome(palette, notes, mood), n = chords.length;
+  const taken = [chords[index], chords[(index + 1) % n], chords[(index + n - 1) % n]].map(familyOf);
+  const others = usualForms(palette, index).filter(c => !taken.includes(familyOf(c)) && (!quality || c.quality === quality))
+    .map(chord => ({ chord, score: scoreProgression(chords.with(index, chord), home, mood, notes) }))
     .sort((a, b) => b.score - a.score).map(option => option.chord);
+  const same = formsOf(palette, chords[index]).filter(c => c.id !== chords[index].id && (!quality || c.quality === quality));
+  return { others, same };
 }
 
 /** One plain sentence on what each chord does. */
 export function describeProgression(chords, home, nameOf) {
-  const feel = chord => (chord.id === home.id ? 'comes home'
+  const feel = chord => (isHome(chord, home) ? 'comes home'
     : chord.quality === 'open' ? 'stays open' : FEEL[home.quality]?.[degreeOf(chord, home)] || 'adds colour');
   const [first, ...rest] = chords, name = nameOf(first);
-  const opening = first.id === home.id ? `${name} is home.` : `Starts away from home, on ${name}.`;
+  const opening = isHome(first, home) ? `${name} is home.` : `Starts away from home, on ${name}.`;
   return `${opening} ${rest.map(c => `${nameOf(c)} ${feel(c)}`).join(', ')}, then back to ${name}.`;
 }

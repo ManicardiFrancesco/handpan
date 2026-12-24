@@ -5,6 +5,8 @@ import { Supersampler } from './supersampler.mjs';
 import { encodeNormals } from './normal-map.mjs';
 import { MESHES, shellMesh, vertexAt } from './shell-mesh.mjs';
 import { FineDetail } from './fine-detail.mjs';
+import { DecorationMap } from './decoration-map.mjs';
+import { lookColours, lookOf } from './finishes.mjs';
 const BACKDROP = [0.15, 0.15, 0.15]; // The stage behind the shell, in display values.
 const FINE_FROM = 16;                // Samples per pixel that make finer detail worthwhile.
 const subtract = (a, b) => a.map((v, i) => v - b[i]);
@@ -75,8 +77,13 @@ varying vec3 vPosition;
 varying vec3 vNormal;
 varying vec3 vDetail;
 uniform vec3 uEye;
-uniform vec3 uColor;
+uniform vec3 uTones[3];
+uniform vec3 uDrawn;
 uniform float uRoughness;
+uniform float uMatte;
+uniform float uPattern;
+uniform sampler2D uDecoration;
+uniform sampler2D uMarks;
 uniform sampler2D uNormals;
 uniform float uMapped;
 uniform float uNormalSize;
@@ -94,7 +101,7 @@ float softbox(vec2 p, vec2 centre, vec2 size, float softness) {
   vec2 d = abs(p - centre) - size;
   return 1.0 - smoothstep(-softness, softness, max(d.x, d.y));
 }
-vec3 environment(vec3 r, float rough) {
+vec3 environment(vec3 r, float rough, float matte) {
   // Rectangular studio panels give steel distinct reflected edges. Their
   // penumbra approximates roughness filtering without an HDR texture download.
   vec3 q = vec3(r.x, abs(r.y), r.z);
@@ -103,8 +110,8 @@ vec3 environment(vec3 r, float rough) {
   float key = softbox(ceiling, vec2(-1.05, 0.65), vec2(0.52, 1.65), softness);
   float strip = softbox(ceiling, vec2(1.4, -0.3), vec2(0.12, 1.9), softness * 0.65);
   float fill = softbox(ceiling, vec2(0.2, -1.85), vec2(0.95, 0.5), softness * 1.5);
-  float edge = pow(max(0.0, dot(q, normalize(vec3(-1.9, 0.18, -0.8)))), 65.0);
-  float broad = pow(max(0.0, dot(q, normalize(vec3(-0.9, 1.5, 1.1)))), 5.0);
+  float edge = pow(max(0.0, dot(q, normalize(vec3(-1.9, 0.18, -0.8)))), mix(65.0, 6.0, matte)) * mix(1.0, 0.3, matte);
+  float broad = pow(max(0.0, dot(q, normalize(vec3(-0.9, 1.5, 1.1)))), mix(5.0, 2.0, matte));
   vec3 room = mix(vec3(0.025, 0.023, 0.02), vec3(0.14, 0.15, 0.13), q.y);
   return room + vec3(1.35, 1.2, 0.94) * broad + vec3(1.5, 1.35, 1.1) * key
     + vec3(0.9, 1.0, 1.08) * strip + vec3(0.65, 0.75, 0.78) * fill
@@ -112,6 +119,20 @@ vec3 environment(vec3 r, float rough) {
 }
 vec3 filmic(vec3 x) {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+vec3 facing(vec3 N, vec3 V) {
+  // Close to an outline, blended directions can point away from the eye. Left
+  // alone they reflect like a mirror and draw a white thread along the edge.
+  return normalize(N + V * max(0.0, 0.02 - dot(N, V)));
+}
+vec3 sheen(vec3 N, vec3 V, vec3 tone, float rough, float matte) {
+  // Matte steel scatters: its light follows the surface more than the viewer.
+  vec3 R = normalize(mix(reflect(-V, N), N, matte * 0.72));
+  // Brushed steel never becomes a full mirror, even at a glancing angle.
+  vec3 fresnel = tone + (max(vec3(1.0 - rough), tone) - tone) * pow(1.0 - max(dot(N, V), 0.0), 5.0) * (1.0 - matte);
+  // It also mixes light from the whole room, which evens out bright and dark.
+  vec3 light = mix(environment(R, rough, matte), vec3(0.56, 0.53, 0.475), matte * 0.52);
+  return light * fresnel * (1.0 - matte * 0.36);
 }
 void main() {
   vec3 strike = vec3(0.0);
@@ -155,19 +176,43 @@ void main() {
     if (decoded.z < 0.0) decoded.xy = (1.0 - abs(decoded.yx)) * sign(decoded.xy);
     N = normalize(decoded.xzy) * (vDetail.z < -0.5 ? -1.0 : 1.0);
   }
-  vec3 V = normalize(uEye - vPosition);
-  // Close to an outline, blended directions can point away from the eye. Left
-  // alone they reflect like a mirror and draw a white thread along the edge.
-  N = normalize(N + V * max(0.0, 0.02 - dot(N, V)));
-  vec3 R = reflect(-V, N);
-  float nv = max(dot(N, V), 0.0);
-  // Brushed steel never becomes a full mirror, even at a glancing angle.
-  vec3 fresnel = uColor + (max(vec3(1.0 - uRoughness), uColor) - uColor) * pow(1.0 - nv, 5.0);
-  vec3 color = environment(R, uRoughness) * fresnel;
+  float spread = length(vPosition.xz), rough = uRoughness, matte = uMatte, drawn = 0.0;
+  vec3 tone = mix(mix(uTones[0], uTones[1], smoothstep(0.08, 0.56, spread)), uTones[2], smoothstep(0.5, 1.0, spread));
+  if (uPattern > 0.5 && vDetail.z < 0.5) {
+    vec2 at = vDetail.xy * 0.5 + 0.5;
+    drawn = texture2D(uDecoration, vec2(at.x, at.y * 0.5 + (vDetail.z < -0.5 ? 0.5 : 0.0))).r;
+  }
+  if (uPattern > 2.5 && uPattern < 3.5) {
+    vec2 slope = (texture2D(uMarks, vDetail.xy * 1.9).rg * 255.0 - 128.0) / 127.0 * drawn * 0.25;
+    vec3 tilt = vec3(slope.x, 0.0, slope.y);
+    N = normalize(N - tilt + N * dot(tilt, N));
+  } else if (uPattern > 3.5) {
+    tone = mix(tone, uDrawn, drawn); rough = mix(rough, 0.22, drawn); matte *= 1.0 - drawn;
+  } else if (uPattern > 1.5) tone *= 1.0 - drawn * 0.22;
+  else if (uPattern > 0.5) { tone = mix(tone, uDrawn, drawn); rough = mix(rough, 0.6, drawn); matte = mix(matte, 0.6, drawn); }
+  vec3 V = normalize(uEye - vPosition), color;
+  if (uPattern > 1.5 && uPattern < 2.5 && vDetail.z < 0.5) {
+    // The two sides of a turned groove lean outwards and inwards, so one of
+    // them catches the light. The fine scratches along it draw every
+    // reflection out along the radius, as on a record.
+    vec3 across = normalize(vec3(vPosition.x, 0.0, vPosition.z) + vec3(1e-5, 0.0, 0.0));
+    across = normalize(across - N * dot(across, N));
+    N = normalize(N + across * (drawn * 2.0 - 1.0) * 0.09);
+    color = vec3(0.0);
+    for (int i = -2; i <= 2; i++) {
+      float lean = float(i);
+      color += sheen(facing(normalize(N + across * lean * 0.13), V), V, tone, rough, matte) * (3.0 - abs(lean)) / 9.0;
+    }
+    N = facing(N, V);
+  } else {
+    N = facing(N, V);
+    color = sheen(N, V, tone, rough, matte);
+  }
   float diffuse = max(dot(N, normalize(vec3(-0.6, 2.0, 1.0))), 0.0);
-  color += uColor * (0.03 + diffuse * 0.065);
+  color += tone * (0.03 + diffuse * 0.065);
   // The polished inner dimple catches a small, sharper highlight.
-  color += fresnel * pow(max(0.0, dot(N, normalize(V + normalize(vec3(-0.9, 1.5, 1.1))))), 110.0) * 0.3;
+  vec3 shine = tone + (max(vec3(1.0 - rough), tone) - tone) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+  color += shine * pow(max(0.0, dot(N, normalize(V + normalize(vec3(-0.9, 1.5, 1.1))))), 110.0) * 0.3 * (1.0 - matte);
   if (uEdit > 0.5 && uSelection.z > 0.0 && vPosition.y * uSelection.w > 0.0) {
     vec2 offset = vPosition.xz - uSelection.xy;
     float radius = length(vec2(
@@ -202,10 +247,11 @@ export class HandpanRenderer {
     gl.attachShader(this.program, vs); gl.attachShader(this.program, fs); gl.linkProgram(this.program);
     gl.deleteShader(vs); gl.deleteShader(fs);
     if (!gl.getProgramParameter(this.program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(this.program));
-    this.uniforms = Object.fromEntries(['uNormals', 'uMapped', 'uNormalSize', 'uVP', 'uShift', 'uEye', 'uColor', 'uRoughness', 'uTime', 'uEdit', 'uSelection', 'uSelectionRotation', 'uSelectionAspect', 'uHits[0]', 'uStrikeFields[0]', 'uStrikeAspect[0]', 'uStrikePass'].map(n => [n, gl.getUniformLocation(this.program, n)]));
+    this.uniforms = Object.fromEntries(['uNormals', 'uMapped', 'uNormalSize', 'uVP', 'uShift', 'uEye', 'uTones[0]', 'uDrawn', 'uRoughness', 'uMatte', 'uPattern', 'uDecoration', 'uMarks', 'uTime', 'uEdit', 'uSelection', 'uSelectionRotation', 'uSelectionAspect', 'uHits[0]', 'uStrikeFields[0]', 'uStrikeAspect[0]', 'uStrikePass'].map(n => [n, gl.getUniformLocation(this.program, n)]));
     this.attributes = Object.fromEntries(['aPosition', 'aNormal', 'aDetail'].map(n => [n, gl.getAttribLocation(this.program, n)]));
     this.sampler = new Supersampler(gl, { backdrop: BACKDROP });
     this.fine = new FineDetail(gl, () => { this.dirty = true; this.onDetail?.(); });
+    this.decoration = new DecorationMap(gl);
     this.normalTexture = gl.createTexture();
     this.buffer = gl.createBuffer();
     this.indexBuffer = gl.createBuffer();
@@ -218,7 +264,7 @@ export class HandpanRenderer {
     this.strikeAspect = new Float32Array(12).fill(0.82);
     for (let i = 0; i < 12; i++) this.hits[i * 4] = -1;
     this.hitIndex = 0; this.layout = null; this.selected = null; this.edit = false;
-    this.dirty = true; this.activeUntil = 0; this.positions = []; this.lastDraw = -Infinity;
+    this.dirty = true; this.activeUntil = 0; this.positions = []; this.lastTick = 0; this.drew = false;
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -342,7 +388,7 @@ export class HandpanRenderer {
     this.layout = layout;
     this.refine();
     const size = Math.min(this.width < 650 ? 768 : 1024, this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) / 2);
-    if (this.interactive && this.updateInteractive(layout, size)) return;
+    if (this.interactive && this.updateInteractive(layout, size)) { this.restyle(true); return; }
     this.surfaceModel = new HandpanSurface(layout);
     this.geometryFields = this.surfaceModel.fields;
     this.surfaceArrangement = layout.arrangement;
@@ -360,6 +406,19 @@ export class HandpanRenderer {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.largeIndices ? indices : new Uint16Array(indices), gl.STATIC_DRAW);
     this.indexCount = indices.length;
+    this.restyle();
+  }
+
+  /** Take over the layout's colour, surface and decoration. */
+  restyle(quick = false) {
+    if (!this.surfaceModel) return;
+    this.look = lookOf(this.layout); this.colours = lookColours(this.look);
+    clearTimeout(this.restyling);
+    // While a note is dragged, a coarser drawing keeps up with it.
+    if (quick) this.restyling = setTimeout(() => this.restyle(), 300);
+    const limit = this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) / 2;
+    const size = Math.min(quick || this.sampler.software ? 1024 : this.width < 650 ? 2048 : 4096, limit);
+    this.decoration.sync(this.look.pattern, this.normalCacheKey(this.layout), this.surfaceModel, size);
     this.dirty = true;
   }
 
@@ -512,6 +571,10 @@ export class HandpanRenderer {
 
   draw(time) {
     if (this.lost || !this.layout) return false;
+    // Only two drawings in a row tell how fast the device is. A careful drag
+    // leaves idle frames between its movements, and those are not slowness.
+    const frameMs = this.drew ? (time - this.lastTick) * 1000 : 0;
+    this.lastTick = time; this.drew = false;
     if (Math.abs(this.pitch - this.targetPitch) > 0.001) {
       this.pitch += (this.targetPitch - this.pitch) * 0.15; this.dirty = true;
     } else if (this.pitch !== this.targetPitch) {
@@ -519,8 +582,10 @@ export class HandpanRenderer {
     }
     if (!this.dirty && time > this.activeUntil) return false;
     this.dirty = false; this.camera(); this.updatePositions();
-    this.sampler.observe((time - this.lastDraw) * 1000); this.lastDraw = time;
-    const fine = this.fineReady;
+    this.drew = true;
+    if (this.sampler.observe(frameMs)) this.onSlow?.();
+    // Edges this fine turn into scattered dots when drawn with few samples.
+    const fine = this.fineReady && this.sampler.samples >= FINE_FROM;
     this.sampler.render(shift => this.paint(time, shift, fine));
     return true;
   }
@@ -541,9 +606,10 @@ export class HandpanRenderer {
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, fine ? this.fine.texture : this.normalTexture);
     gl.uniform1i(u.uNormals, 0); gl.uniform1f(u.uMapped, this.mappedNormals ? 1 : 0);
     gl.uniform1f(u.uNormalSize, fine ? this.fine.size : this.normalSize || 768);
-    const colors = { ember: [0.62, 0.34, 0.105], silver: [0.57, 0.66, 0.69], rose: [0.64, 0.31, 0.22] };
-    gl.uniform3fv(u.uColor, colors[this.layout.finish] || colors.ember);
-    gl.uniform1f(u.uRoughness, this.layout.finish === 'silver' ? 0.31 : 0.26);
+    const { colour, surface, pattern } = this.look, { inner, middle, outer, drawn } = this.colours;
+    gl.uniform3fv(u['uTones[0]'], [...inner, ...middle, ...outer]); gl.uniform3fv(u.uDrawn, drawn);
+    gl.uniform1f(u.uRoughness, surface.roughness + (colour.roughness || 0)); gl.uniform1f(u.uMatte, surface.matte);
+    gl.uniform1f(u.uPattern, pattern.mode); this.decoration.bind(u.uDecoration, u.uMarks);
     gl.uniform1f(u.uTime, time);
     const selected = this.layout.fields.find(f => f.id === this.selected);
     gl.uniform4fv(u.uSelection, selected ? [selected.x, selected.z, selected.size, selected.side === 'top' ? 1 : -1] : [0, 0, 0, 0]);

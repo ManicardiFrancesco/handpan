@@ -1,6 +1,7 @@
 import { noteName, midiToFreq } from '../src/model/notes.js';
 import { PUBLISHED_LAYOUTS, COMPOSED_LAYOUTS } from './layouts.mjs';
 import { geometryReference, fieldGeometry, fieldShape, portRadius } from './geometry.mjs';
+import { keepLook, lookFields } from './finishes.mjs';
 import { allowedNote, sizeForNote, rimAngle, MIDI_MIN, MIDI_MAX } from './tonefields.mjs';
 
 export const MAX_FIELDS = 48;
@@ -137,7 +138,7 @@ export function validateLayout(input) {
     preset: typeof input.preset === 'string' ? input.preset.slice(0, 60) : '',
     ...(typeof input.arrangement === 'string' ? { arrangement: input.arrangement.slice(0, 60) } : {}),
     custom: !!input.custom, transpose: Number.isInteger(input.transpose) ? input.transpose : 0,
-    a4: input.a4, finish: ['ember', 'silver', 'rose'].includes(input.finish) ? input.finish : 'ember',
+    a4: input.a4, ...lookFields(input),
     ...(input.sound !== undefined ? { sound: input.sound } : {}),
     ...(input.manualPlacement !== undefined ? { manualPlacement: input.manualPlacement } : {}),
     ...(input.position !== undefined ? { position: input.position } : {}),
@@ -281,7 +282,7 @@ export function restoreCurrent(input) {
   // or named saved instruments: those represent a specific user document.
   const next = createLayout(preset || PRESETS[0]);
   const tuned = layout.transpose ? transposeLayout(next, layout.transpose) : next;
-  tuned.a4 = layout.a4; tuned.finish = layout.finish;
+  tuned.a4 = layout.a4; keepLook(tuned, layout);
   if (layout.sound) tuned.sound = layout.sound;
   return tuned;
 }

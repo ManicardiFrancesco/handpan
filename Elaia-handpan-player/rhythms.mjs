@@ -4,14 +4,15 @@
  *
  * A pattern lasts one chord. Steps are separated by spaces and grouped with |:
  *   B  the deepest note of the chord      b  its other low note, or B again
- *   u v w  the higher notes, from below (w is u again when there are two)
+ *   u v w  the higher notes, from below (w is u again when there are two; with
+ *          four, v takes the two middle ones in turn)
  *   0-3  any note, counted from the lowest
  *   x  slap on the shell                  -  ghost touch                .  rest
  * + joins notes struck together and ! adds an accent.
  */
 export const RHYTHMS = {
   even: { label: 'Even', hint: 'One note at a time, up and back.', stepMs: 480,
-    steps: { 3: '0 1 2 1', 4: '0 1 2 3' } },
+    steps: { 3: '0 1 2 1', 4: '0 1 2 3', 5: '0 1 2 3 4 3' } },
   'five-seven': { label: '5 + 7', hint: 'Twelve quick steps, leaning on 1 and 6.', stepMs: 210,
     steps: 'B u v u - | b! u v - v w x', turn: 'B u v u - | b! v u x b v x' },
   'seven-eight': { label: '7/8', hint: 'Count 1-2, 1-2, 1-2-3.', stepMs: 210,
@@ -30,16 +31,18 @@ export const RHYTHMS = {
 export const DEFAULT_RHYTHM = 'five-seven';
 export const SPEEDS = { slow: 1.45, medium: 1, fast: 0.68 };
 
+const MOST_LOWS = 2; // A third low note rolls along with the higher ones.
 const TOUCH = { B: 0.66, b: 0.56, x: 0.4, '-': 0.16 }, NOTE = 0.45, ACCENT = 0.12;
 
 /** Which note of the chord a letter stands for, or null for a slap or touch. */
-function voiceFor(letter, notes, lows) {
+function voiceFor(letter, notes, lows, middle) {
   if (letter === 'x' || letter === '-') return null;
   // Without low notes the lowest one carries the pulse.
-  const base = Math.max(1, Math.min(lows, notes.length - 1)), highs = notes.slice(base);
+  const base = Math.max(1, Math.min(lows, MOST_LOWS, notes.length - 1)), highs = notes.slice(base);
   if (letter === 'B') return notes[0];
   if (letter === 'b') return notes[base - 1];
   if (/\d/.test(letter)) return notes[letter % notes.length];
+  if (highs.length > 3) return letter === 'v' ? highs[1 + middle % 2] : letter === 'w' ? highs.at(-1) : highs[0];
   return highs['uvw'.indexOf(letter) % highs.length];
 }
 
@@ -52,13 +55,14 @@ function voiceFor(letter, notes, lows) {
  * @returns {Array<{group: number, hits: Array<{note: object|null, velocity: number, kind: string}>}>}
  */
 export function rhythmSteps(id, notes, { lows = 1, last = false } = {}) {
+  let middles = 0;
   const { steps, turn } = RHYTHMS[id], text = (last && turn) || (typeof steps === 'string' ? steps : steps[notes.length]);
   return text.split('|').flatMap((part, group) => part.trim().split(/\s+/).map(step => ({
     group,
     hits: step === '.' ? [] : step.split('+').map(hit => {
-      const letter = hit[0], note = voiceFor(letter, notes, lows);
+      const letter = hit[0], note = voiceFor(letter, notes, lows, letter === 'v' ? middles++ : 0);
       return { note, velocity: (TOUCH[letter] ?? NOTE) + (hit.endsWith('!') ? ACCENT : 0),
-        kind: letter === '-' ? 'ghost' : !note ? 'slap' : notes.indexOf(note) < Math.max(1, lows) ? 'low' : 'high' };
+        kind: letter === '-' ? 'ghost' : !note ? 'slap' : notes.indexOf(note) < Math.max(1, Math.min(lows, MOST_LOWS)) ? 'low' : 'high' };
     }),
   })));
 }

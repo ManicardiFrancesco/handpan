@@ -28,6 +28,28 @@ function check(value, message) { assert.ok(value, message); count++; }
     });
     check(waited >= 0, 'A glowing note finishes before the device is measured again');
 
+    // Only the timing matters here, so nothing is really drawn.
+    const pace = await page.evaluate(async () => {
+      const app = __elaia, r = app.renderer, { sampler } = r, { calibrate } = r, { best } = sampler;
+      let clock = performance.now() / 1000 + 100;
+      const tick = (seconds, moved) => { clock += seconds; r.dirty = moved; r.draw(clock); };
+      sampler.render = () => {}; sampler.samples = 64;
+      for (let i = 0; i < 150; i++) { tick(0.016, true); tick(0.016, false); tick(0.016, false); tick(0.016, false); }
+      const careful = sampler.samples;
+      let measured = 0; r.calibrate = () => { measured++; sampler.samples = 64; };
+      app.recoveryWait = 50;
+      for (let i = 0; i < 21; i++) tick(0.06, true);
+      const slow = sampler.samples;
+      while (!measured) await new Promise(resolve => setTimeout(resolve, 20));
+      const recovered = sampler.samples;
+      delete sampler.render; r.calibrate = calibrate; sampler.samples = 1; sampler.best = best;
+      r.lastTick = 0; r.drew = false; r.dirty = true;
+      return { careful, slow, recovered, next: app.recoveryWait };
+    });
+    check(pace.careful === 64, `A slow, careful drag keeps the full quality: ${pace.careful}`);
+    check(pace.slow === 32, `Frames that really come late lower it: ${pace.slow}`);
+    check(pace.recovered === 64 && pace.next === 100, 'The device is measured again afterwards, then less often');
+
     const result = await page.evaluate(() => {
       const r = __elaia.renderer, gl = r.gl, { width, height } = r.canvas;
       const time = performance.now() / 1000;
@@ -76,20 +98,24 @@ function check(value, message) { assert.ok(value, message); count++; }
         r.gl.readPixels(0, 0, r.canvas.width, r.canvas.height, r.gl.RGBA, r.gl.UNSIGNED_BYTE, data);
         return data;
       };
-      const usual = shot();
       // Behave as a capable device does after measuring itself.
-      r.onDetail = null; r.sampler.samples = 16; r.refine(); r.sampler.samples = 1;
+      r.onDetail = null; r.sampler.samples = 1;
+      const direct = shot(); r.sampler.samples = 16;
+      const usual = shot(); r.refine();
       while (!r.fineReady && fine.supported) await new Promise(resolve => setTimeout(resolve, 50));
       const ready = r.fineReady, detailed = shot();
+      r.sampler.samples = 1;
+      const coarse = shot().every((v, i) => v === direct[i]);
       let sum = 0; for (let i = 0; i < usual.length; i++) sum += Math.abs(usual[i] - detailed[i]);
       const moved = JSON.parse(JSON.stringify(__elaia.layout)); moved.fields[2].x += 0.01;
       r.build(moved);
-      return { ready, change: sum / usual.length, triangles: fine.indexCount > r.indexCount, stale: r.fineReady,
+      return { ready, coarse, change: sum / usual.length, triangles: fine.indexCount > r.indexCount, stale: r.fineReady,
         workers: fine.workers.length, error: r.gl.getError() };
     });
     if (fine) {
       check(fine.ready && fine.triangles && fine.workers === 0, 'Finer edges are prepared in the background, and the workers leave');
       check(fine.change > 0 && fine.change < 3 && fine.error === 0, `They sharpen the same picture: ${fine.change}`);
+      check(fine.coarse, 'With few samples the usual edges stay: finer ones would scatter into dots');
       check(!fine.stale, 'An edited instrument never shows the detail of the old one');
     } else console.log('Fine detail skipped: this browser or machine does not support it.');
     check(result.error === 0 && errors.length === 0, 'No GL or page errors');

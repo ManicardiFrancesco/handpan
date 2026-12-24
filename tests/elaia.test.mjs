@@ -10,13 +10,14 @@ import { HandpanSurface } from '../Elaia-handpan-player/surface.mjs';
 import { sampleFor } from '../Elaia-handpan-player/sample-player.mjs';
 import { findChords } from '../src/theory/chords.js';
 import { chordArpeggio, demoFields } from '../Elaia-handpan-player/playback.mjs';
-import { compactVoicing, voiceSequence, lowFields, lowSupport } from '../Elaia-handpan-player/voicings.mjs';
+import { chordShape, voiceSequence, levelOf, lowFields, lowSupport } from '../Elaia-handpan-player/voicings.mjs';
+import { LEVELS, DEFAULT_CHOICE, fieldsWithin, fitsSound, reachesOf, validChoice, wayOut } from '../Elaia-handpan-player/chord-choice.mjs';
 import { RHYTHMS, rhythmSteps } from '../Elaia-handpan-player/rhythms.mjs';
 import { encodeNormals } from '../Elaia-handpan-player/normal-map.mjs';
 import { MESHES, shellMesh } from '../Elaia-handpan-player/shell-mesh.mjs';
 import { usesFlats, chordName } from '../Elaia-handpan-player/spelling.mjs';
 import {
-  MOODS, chordPalette, findHome, findProgressions, pickProgression, replacementsFor,
+  MOODS, chordPalette, findHome, findProgressions, pickProgression, replacementsFor, resolveChord,
   describeProgression, familiarSong, signatureOf,
 } from '../Elaia-handpan-player/progressions.mjs';
 import { addToneField, removeToneField, nextNote, scalePitches, canAutoArrange, placementStatus, originalLayout, setPlayingPosition } from '../Elaia-handpan-player/arrangement.mjs';
@@ -332,26 +333,68 @@ for (const preset of PRESETS) {
     return Math.hypot(restored.x - f.x, restored.z - f.z) < 1e-8 && Math.abs(restored.angle - f.angle) < 1e-8;
   }), 'Position changes preserve and restore underside geometry');
 }
-const duplicateChord = { plainSymbol: 'Dm', root: 2, pcs: [2, 5, 9] };
+const duplicateChord = { plainSymbol: 'Dm', root: 2, pcs: [2, 5, 9], type: { sym: 'm', iv: [0, 3, 7] } };
 const equalFields = [{ id: 'd-top', midi: 62 }, { id: 'd-bottom', midi: 62 }, { id: 'f', midi: 65 }, { id: 'a', midi: 69 }, { id: 'blank', midi: null }, { id: 'g', midi: 67 }];
 assert.deepEqual(chordArpeggio(duplicateChord, equalFields).notes.map(f => f.id), ['d-top', 'd-bottom', 'f', 'a']); assertions++;
-// Compact chords, spelling, and progressions.
+// Chord shapes: what is asked for, spelling, and progressions.
 const presetFields = id => createLayout(PRESETS.find(p => p.id === id)).fields;
 const pygmy17 = presetFields('f2-low-pygmy-17'), pygmy16 = presetFields('f2-low-pygmy-16'), aegean18 = presetFields('ayasa-d-aegean-18');
-const midisOf = fields => fields.map(f => f.midi);
+const midisOf = fields => fields.map(f => f.midi), spanOf = shape => shape.at(-1).midi - shape[0].midi;
 const chordOf = (fields, symbol) => findChords(fields).find(c => c.plainSymbol === symbol);
+const shapeOf = (symbol, level, fields = pygmy17) => midisOf(chordShape(chordOf(fields, symbol), fields, level) ?? []);
+const effort = { easy: 0, medium: 1, hard: 2 };
 for (const preset of PRESETS) {
-  const fields = createLayout(preset).fields;
-  for (const chord of findChords(fields).filter(c => c.type.iv.length <= 4)) {
-    const shape = compactVoicing(chord, fields);
-    assert.deepEqual(new Set(shape.map(f => f.midi % 12)), new Set(chord.pcs)); assertions++;
-    check(shape.length === chord.pcs.length && shape.every((f, i) => fields.includes(f) && (!i || f.midi > shape[i - 1].midi)),
-      'A compact chord is one playable field per chord tone, low to high');
+  const { fields } = createLayout(preset), bottoms = fields.filter(f => f.side === 'bottom');
+  for (const reach of reachesOf(fields)) {
+    const usable = fieldsWithin(fields, reach), chords = findChords(usable);
+    for (const level of Object.keys(LEVELS)) {
+      for (const chord of chords) {
+        const shape = chordShape(chord, usable, level);
+        if (!shape) continue;
+        const missing = chord.pcs.filter(p => !shape.some(f => f.midi % 12 === p));
+        check(shape.length >= 3 && shape.length <= 5 && shape.every((f, i) => usable.includes(f) && chord.pcs.includes(f.midi % 12) && (!i || f.midi > shape[i - 1].midi)),
+          `${preset.id} plays ${chord.plainSymbol} on three to five of its own notes, low to high`);
+        check(missing.every(p => p === (chord.root + 7) % 12) && (!missing.length || chord.pcs.length > 3), `${chord.plainSymbol} only ever leaves out the fifth of a longer chord`);
+        check(levelOf(shape, usable) === level && (level !== 'easy' || shape.length === 3), `${chord.plainSymbol} is as hard as the player asked`);
+      }
+      check(chords.some(c => fitsSound(c, 'plain') && chordShape(c, usable, level)), `${preset.id} has a ${level} major or minor chord on ${reach}`);
+    }
   }
+  check(fieldsWithin(fields, 'top').every(f => f.side === 'top') && fieldsWithin(fields, 'all').length === fields.length, 'Top shell and all notes are what they say');
+  check(reachesOf(fields).includes('low') === bottoms.length > 2, 'The middle step appears only when there are bottom notes beyond the two big ones');
 }
-assert.deepEqual(midisOf(compactVoicing(chordOf(pygmy17, 'Fm'), pygmy17)), [53, 56, 60]); assertions++;
-assert.deepEqual(midisOf(compactVoicing(chordOf(pygmy17, 'Fm7'), pygmy17)), [53, 56, 60, 63]); assertions++;
-assert.deepEqual(compactVoicing(duplicateChord, equalFields).map(f => f.id), ['d-top', 'f', 'a']); assertions++;
+assert.deepEqual(midisOf(fieldsWithin(pygmy17, 'low').filter(f => f.side === 'bottom')), [48, 51]); assertions++;
+const topOnly = aegean18.filter(f => f.side === 'top'), unpitched = { id: 'blank', midi: null, side: 'bottom' };
+assert.deepEqual(reachesOf(topOnly), ['top']); assertions++;
+assert.deepEqual(reachesOf([...topOnly, unpitched]), ['top']); assertions++;
+check(fieldsWithin([...topOnly, unpitched], 'low').length === topOnly.length, 'A field without a pitch is never part of a chord');
+assert.deepEqual(chordShape(duplicateChord, equalFields.map(f => ({ ...f, side: f.id === 'd-bottom' ? 'bottom' : 'top' })), 'easy').map(f => f.id), ['d-top', 'f', 'a']); assertions++;
+
+// A chord opens from a low note across the instrument instead of climbing note by note.
+assert.deepEqual(shapeOf('Fm', 'medium'), [41, 53, 60, 68]); assertions++;
+assert.deepEqual(shapeOf('Cm', 'medium'), [48, 55, 63, 67]); assertions++;
+assert.deepEqual(shapeOf('Fm7', 'medium'), [41, 48, 63, 68]); assertions++;
+check(shapeOf('Fm', 'hard').at(-1) >= 75 && shapeOf('Fm', 'hard')[0] === 41, 'A hard F minor runs from the ding to the highest notes');
+for (const symbol of ['Fm', 'Cm', 'Ab', 'Eb', 'Db', 'Bbm', 'Fm7', 'Cm7', 'Abmaj7', 'Eb7', 'Csus4']) {
+  const shape = shapeOf(symbol, 'medium');
+  check(shape.at(-1) - shape[0] >= 14 && shape.slice(1).every((m, i) => shape[i] >= 54 || m - shape[i] >= 5), `${symbol} spans more than an octave, without crowding its low notes`);
+}
+check(['Fm', 'Cm', 'Ab', 'Eb', 'Db'].every(symbol => [41, 48, 51].includes(shapeOf(symbol, 'medium')[0])), 'Chords stand on the ding or a big bottom note');
+assert.deepEqual(shapeOf('Fm', 'medium', fieldsWithin(pygmy17, 'top')), [41, 53, 60, 68]); assertions++;
+check(shapeOf('Csus4', 'easy')[0] === 48 && shapeOf('Fsus2', 'easy')[0] === 41, 'Suspended chords stand on their root, or they would be another chord');
+assert.deepEqual(shapeOf('Eb', 'easy'), []); assertions++; // Its B♭3 is a small note underneath.
+check(levelOf([41, 56, 60].map(m => pygmy17.find(f => f.midi === m)), pygmy17) === 'easy'
+  && levelOf([41, 48, 56, 60].map(m => pygmy17.find(f => f.midi === m)), pygmy17) === 'medium'
+  && levelOf([48, 51, 58, 61].map(m => pygmy17.find(f => f.midi === m)), pygmy17) === 'hard', 'More notes and more of the bottom shell make a shape harder');
+for (const symbol of ['Fm', 'Cm', 'Ab']) check(spanOf(chordShape(chordOf(pygmy17, symbol), pygmy17, 'hard')) >= spanOf(chordShape(chordOf(pygmy17, symbol), pygmy17, 'easy')), `A harder ${symbol} reaches at least as far`);
+
+check(fitsSound(chordOf(pygmy17, 'Fm'), 'plain') && !fitsSound(chordOf(pygmy17, 'Fm'), 'rich') && fitsSound(chordOf(pygmy17, 'Fm'), 'both'), 'A minor chord is plain');
+check(['Fsus2', 'Fm7', 'Abmaj7', 'Gdim'].every(symbol => fitsSound(chordOf(pygmy17, symbol), 'rich') && !fitsSound(chordOf(pygmy17, symbol), 'plain')), 'Suspended, diminished, and longer chords are rich');
+assert.deepEqual(validChoice({ sound: 'rich', level: 'toString', reach: 4 }), { sound: 'rich', level: 'medium', reach: 'all' }); assertions++;
+assert.deepEqual([null, undefined, 'x', []].map(validChoice), Array(4).fill(DEFAULT_CHOICE)); assertions++;
+const stuck = { sound: 'plain', level: 'hard', reach: 'top' };
+assert.deepEqual(wayOut(stuck, pygmy17, c => c.level === 'easy' || c.reach === 'all'), { key: 'level', value: 'easy' }); assertions++;
+assert.deepEqual([wayOut(stuck, pygmy17, () => false), wayOut(stuck, topOnly, c => c.reach !== 'top')], [null, null]); assertions++;
 
 check(usesFlats(midisOf(pygmy17)) && usesFlats(midisOf(pygmy16)) && !usesFlats(midisOf(aegean18)), 'F minor reads in flats and D Aegean in sharps');
 check(!usesFlats(midisOf(pygmy17).map(m => m + 1)), 'F minor raised to F♯ minor switches to sharps');
@@ -360,16 +403,20 @@ check(chordName(chordOf(pygmy17, 'Ab'), true) === 'A♭' && chordName(chordOf(ae
   && chordName(chordOf(pygmy17, 'Gm7b5'), true) === 'Gm7♭5', 'Chord names follow the instrument’s spelling');
 
 const namesOf = (fields, chords) => chords.map(c => chordName(c, usesFlats(midisOf(fields)))).join(' ');
+const root = chord => `${chord.root} ${chord.quality}`;
 for (const preset of PRESETS) {
-  const fields = createLayout(preset).fields;
-  for (const mood of Object.keys(MOODS)) for (const length of [2, 3, 4]) {
-    const ideas = findProgressions(fields, { mood, length });
-    check(ideas.length > 0, `${preset.id} has a ${mood} loop of ${length} chords`);
-    check(ideas.every(({ chords }) => chords.length === length && chords.every((c, i) => c.id !== chords[(i + 1) % length].id)),
+  const { fields } = createLayout(preset);
+  for (const reach of reachesOf(fields)) for (const mood of Object.keys(MOODS)) for (const length of [2, 3, 4]) {
+    const usable = fieldsWithin(fields, reach), ideas = findProgressions(usable, { mood, length });
+    // Three chords that never repeat back to back, restart included, are three different ones.
+    const enough = new Set(chordPalette(usable).map(root)).size >= (length === 3 ? 3 : 2);
+    check(ideas.length > 0 === enough && (enough || reach === 'top'), `${preset.id} has a ${mood} loop of ${length} chords on ${reach}`);
+    if (!enough) continue;
+    check(ideas.every(({ chords }) => chords.length === length && chords.every((c, i) => root(c) !== root(chords[(i + 1) % length]))),
       'A loop never repeats a chord back to back, including at its restart');
     check(ideas.every(({ chords, home }) => chords[0].id === home.id && home.quality === MOODS[mood].home), 'Without other wishes a loop starts at a home that suits its mood');
-    const shapes = voiceSequence(ideas[0].chords, fields);
-    check(shapes.every((shape, i) => shape.length === ideas[0].chords[i].pcs.length && shape.every(f => fields.includes(f))), 'Every loop chord maps to physical fields');
+    const shapes = voiceSequence(ideas[0].chords, usable);
+    check(shapes.every((shape, i) => shape.every(f => usable.includes(f) && ideas[0].chords[i].pcs.includes(f.midi % 12))), 'Every loop chord maps to physical fields');
   }
 }
 const wish = { mood: 'hopeful', length: 4 };
@@ -378,26 +425,41 @@ check(namesOf(pygmy17, zombie.chords) === 'Fm D♭ A♭ E♭' && familiarSong(zo
 check(describeProgression(zombie.chords, zombie.home, c => chordName(c, true))
   === 'Fm is home. D♭ warms it, A♭ opens it up, E♭ lifts it, then back to Fm.', 'A loop is explained in one plain sentence');
 check(!findProgressions(pygmy16, wish).some(({ chords }) => chords.some(c => ['Bbm', 'Eb'].includes(c.plainSymbol))), 'The 16-note Pygmy without B♭ is offered no B♭m or E♭');
-check(namesOf(pygmy17, [findHome(chordPalette(pygmy17), pygmy17, 'bright')]) === 'A♭', 'Bright moods rest on the relative major');
+check(findHome(chordPalette(pygmy17), pygmy17, 'bright').quality === 'major', 'Bright moods rest on a major chord');
 
-const mixed = findProgressions(pygmy17, { ...wish, qualities: ['major', 'minor', '', 'open'] });
+// The kind of chords decides what a loop is made of.
+const loopsOf = (sound, qualities) => findProgressions(pygmy17, { ...wish, sound, level: 'medium', qualities }).slice(0, 8);
+const plainId = chord => ['', 'm'].includes(chord.type.sym);
+check(loopsOf('plain').every(({ chords }) => chords.every(plainId)), 'Plain loops hold only major and minor chords');
+check(loopsOf('rich').every(({ chords }) => !chords.some(plainId)), 'Rich loops hold none of them');
+check(findProgressions(pygmy17, { ...wish, sound: 'rich', level: 'easy' }).slice(0, 8).some(({ chords }) => chords.some(c => c.quality === 'open')), 'Suspended chords come up in rich loops');
+check(loopsOf('both').every(({ chords }) => plainId(chords[0]) && !plainId(chords[1]) && plainId(chords[2]) && !plainId(chords[3])), 'Mixed loops alternate plain and rich chords');
+const mixed = loopsOf('both', ['major', 'minor', '', 'open']);
 check(mixed.length > 0 && mixed.every(({ chords }) => chords[0].quality === 'major' && chords[1].quality === 'minor' && chords[3].quality === 'open'), 'Minor, major, and open wishes hold for their own chord');
+assert.deepEqual(loopsOf('plain', ['open', '', '', '']), []); assertions++;
 assert.deepEqual(findProgressions(pygmy16.filter(f => [5, 8, 0].includes(f.midi % 12)), { ...wish, qualities: ['major', '', '', ''] }), []); assertions++;
 assert.deepEqual(findProgressions([], wish), []); assertions++;
 assert.deepEqual(findProgressions(pygmy17.slice(0, 1), wish), []); assertions++;
+assert.deepEqual(findProgressions(fieldsWithin(pygmy17, 'top'), { ...wish, level: 'hard' }), []); assertions++;
 
-const rich = chordPalette(pygmy17, 4);
-check(rich.every(c => c.pcs.length <= 4) && rich.find(c => c.id === '5:m').plainSymbol === 'Fm7' && rich.find(c => c.id === '3:').plainSymbol === 'Eb7', 'Four-note loops enrich the same chords and never exceed four notes');
-assert.deepEqual(chordPalette(pygmy16, 4).find(c => c.plainSymbol === 'Cm').pcs.length, 3); assertions++;
+const richPalette = chordPalette(pygmy17, { sound: 'rich', level: 'medium' });
+const turned = (id, palette) => resolveChord(id, palette)?.plainSymbol;
+check(turned('5:m', richPalette) === 'Fm7' && turned('8:', richPalette) === 'Abmaj7' && turned('5:m7', chordPalette(pygmy17)) === 'Fm', 'A chord turns into its richer or plainer form when the kind changes');
+check(turned('5:m9', richPalette) === 'Fm9' && turned('6:', richPalette) === undefined && turned('constructor', richPalette) === undefined, 'A chord on offer stays as it is; unknown ones are not guessed');
 
 const ideas = findProgressions(pygmy17, wish), offered = [];
 for (let i = 0; i < 20; i++) offered.push(signatureOf(pickProgression(ideas, offered, () => 0.999).chords));
 check(new Set(offered).size === 20, 'New ideas do not repeat while fresh ones remain');
 check(pickProgression(ideas.slice(0, 1), [signatureOf(ideas[0].chords)]) === ideas[0] && pickProgression([], []) === null, 'The only loop can return; no loops gives no idea');
 
-const swaps = replacementsFor(zombie.chords, 2, pygmy17, wish);
-check(swaps.every(c => !['Ab', 'Db', 'Eb'].includes(c.plainSymbol)) && swaps[0].quality !== 'open', 'Replacements skip the current chord and its neighbours and lead with minor or major');
-check(replacementsFor(zombie.chords, 2, pygmy17, wish, 'minor').every(c => c.quality === 'minor'), 'Replacements honour a minor request');
+const request = { ...wish, sound: 'plain', level: 'medium' }, swaps = replacementsFor(zombie.chords, 2, pygmy17, request);
+check(swaps.others.length > 0 && swaps.others.every(c => !['Ab', 'Db', 'Eb'].includes(c.plainSymbol)) && !swaps.same.length, 'Replacements skip the current chord and its neighbours');
+check(replacementsFor(zombie.chords, 2, pygmy17, request, 'minor').others.every(c => c.quality === 'minor'), 'Replacements honour a minor request');
+const richer = replacementsFor(zombie.chords, 0, pygmy17, { ...request, sound: 'both' });
+check(richer.same.length > 1 && richer.same.every(c => c.root === 5 && c.quality === 'minor' && !plainId(c)), 'Next to plain chords, richer forms of the same chord are offered');
+
+const enriched = zombie.chords.with(0, richer.same[0]);
+check(describeProgression(enriched, zombie.home, c => chordName(c, true)).startsWith('Fm7 is home.'), 'A richer form of the home chord is still home');
 
 // Low notes carry the chords.
 const lowOf = fields => midisOf(lowFields(fields));
@@ -405,32 +467,24 @@ assert.deepEqual(lowOf(pygmy17), [41, 48, 51]); assertions++;
 assert.deepEqual(lowOf(presetFields('ayasa-d-kurd-13')), [50]); assertions++;
 assert.deepEqual(lowOf([{ midi: 60, side: 'top' }, { midi: null }, { midi: 64, side: 'top' }]), [60]); assertions++;
 assert.deepEqual(lowOf([]), []); assertions++;
-const low17 = lowOf(pygmy17), standing = (symbol, low = low17, fields = pygmy17) => midisOf(compactVoicing(chordOf(fields, symbol), fields, low));
-assert.deepEqual(standing('Fm'), [41, 56, 60]); assertions++;
-assert.deepEqual(standing('Eb'), [51, 55, 58]); assertions++;
-check(standing('Cm')[0] === 48 && standing('Db')[0] === 41 && low17.includes(standing('Ab')[0]), 'A chord without its root down low stands on another of its notes');
-check(standing('Fm7').filter(m => low17.includes(m)).length === 2, 'Four-note chords use two low notes when they can');
-assert.deepEqual(standing('Fm', []), [53, 56, 60]); assertions++;
-check(standing('Fm', [48, 51])[0] === 48, 'A low note left out is replaced by the next one that fits');
-check(standing('Gdim').every(m => m > 52), 'A chord with no low note keeps its compact shape');
-check(lowSupport(chordOf(pygmy17, 'Fm'), low17) === 2 && lowSupport(chordOf(pygmy17, 'Db'), low17) === 1 && lowSupport(chordOf(pygmy17, 'Gdim'), low17) === 0, 'Low support tells root, third or fifth, and none apart');
-for (const fields of [pygmy17, pygmy16]) for (const mood of Object.keys(MOODS)) for (const size of [3, 4]) {
-  const low = lowOf(fields), best = findProgressions(fields, { mood, length: 4, size, low }).slice(0, 8);
-  for (const { chords } of best) {
-    const shapes = voiceSequence(chords, fields, low);
-    check(shapes.every(shape => low.includes(shape[0].midi)), `Every chord of the best ${mood} F2 Pygmy loops stands on a low note`);
+const low17 = lowOf(pygmy17);
+check(lowSupport(chordOf(pygmy17, 'Fm'), pygmy17) === 2 && lowSupport(chordOf(pygmy17, 'Db'), pygmy17) === 1 && lowSupport(chordOf(pygmy17, 'Gdim'), pygmy17) === 0, 'Low support tells root, third or fifth, and none apart');
+for (const fields of [pygmy17, pygmy16]) for (const mood of Object.keys(MOODS)) for (const level of Object.keys(LEVELS)) {
+  for (const { chords } of findProgressions(fields, { mood, length: 4, level }).slice(0, 8)) {
+    const shapes = voiceSequence(chords, fields, level);
+    check(shapes.every(shape => low17.includes(shape[0].midi)), `Every chord of the best ${level} ${mood} F2 Pygmy loops stands on a low note`);
     check(new Set(shapes.map(shape => shape[0].midi)).size > 1, 'Its low notes change along the loop');
   }
 }
-const [lowLoop] = findProgressions(pygmy17, { ...wish, low: low17 });
-check(voiceSequence([chordOf(pygmy17, 'Fm'), ...lowLoop.chords.slice(1)], pygmy17, low17, [48])[0][0].midi === 48, 'A chosen low note is respected');
-check(voiceSequence(lowLoop.chords, pygmy17, low17, [49])[0][0].midi === 41, 'An impossible choice falls back to the best shape');
+check(voiceSequence(zombie.chords, pygmy17, 'medium', [48])[0][0].midi === 48, 'A chosen low note is respected');
+check(voiceSequence(zombie.chords, pygmy17, 'medium', [49])[0][0].midi === 41, 'An impossible choice falls back to the best shape');
 
 // Rhythms.
-const fm3 = compactVoicing(chordOf(pygmy17, 'Fm'), pygmy17, low17), fm4 = compactVoicing(chordOf(pygmy17, 'Fm7'), pygmy17, low17);
+const fieldsAt = midis => midis.map(midi => pygmy17.find(f => f.midi === midi));
+const fm3 = fieldsAt([41, 56, 60]), fm4 = fieldsAt([41, 48, 56, 63]), fm5 = fieldsAt([41, 48, 60, 68, 77]);
 const beats = id => { const groups = []; rhythmSteps(id, fm3).forEach(({ group }) => { groups[group] = (groups[group] || 0) + 1; }); return groups.join('+'); };
 assert.deepEqual(['five-seven', 'seven-eight', 'five-eight', 'tresillo', 'six-eight'].map(beats), ['5+7', '2+2+3+2+2+3', '3+2+3+2', '3+3+2+3+3+2', '3+3+3+3']); assertions++;
-for (const id of Object.keys(RHYTHMS)) for (const notes of [fm3, fm4]) for (const lows of [0, 1, 2]) {
+for (const id of Object.keys(RHYTHMS)) for (const notes of [fm3, fm4, fm5]) for (const lows of [0, 1, 2, 3]) {
   const steps = rhythmSteps(id, notes, { lows }), turn = rhythmSteps(id, notes, { lows, last: true });
   const used = new Set(steps.flatMap(s => s.hits).map(h => h.note).filter(Boolean));
   check(steps[0].hits[0].note === notes[0] && notes.every(n => used.has(n)), `${id} opens on the lowest note and plays the whole chord`);

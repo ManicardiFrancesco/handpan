@@ -1,4 +1,4 @@
-// Progressions tab: loops, minor/major wishes, swaps, playing along, and persistence.
+// Progressions tab: loops, the kind of chords, minor/major wishes, swaps, playing along, and persistence.
 const { chromium } = require(process.env.PW || 'playwright');
 const assert = require('node:assert/strict');
 const BASE = (process.argv[2] || 'http://127.0.0.1:8080').replace(/\/$/, '');
@@ -41,13 +41,44 @@ function check(value, message) { assert.ok(value, message); count++; }
       const next = await state(page);
       check(next.qualities[index] === quality && next.ids.length === 4, `The third chord becomes ${quality}`);
     }
-    await page.click('[data-voices="4"]');
-    check((await state(page)).size.every(n => n === 4), 'Four-note loops use exactly four fields per chord here');
-    await page.click('[data-voices="3"]');
+    // The kind of chords: the loop stays and its chords change form, level, or part of the instrument.
+    const pick = (key, value) => page.click(`#progression-card [data-${key}="${value}"]`);
+    const loop = () => page.evaluate(() => {
+      const p = __elaia.progressions;
+      return { roots: p.chords.map(c => `${c.root} ${c.quality}`).join(), names: p.chords.map(c => c.plainSymbol),
+        sides: p.shapes.flat().filter(n => n.side === 'bottom').map(n => n.midi), highest: Math.max(...p.shapes.flat().map(n => n.midi)), size: p.shapes.map(s => s.length) };
+    });
+    const ordinary = await loop();
+    await pick('sound', 'rich');
+    const richLoop = await loop();
+    check(richLoop.roots === ordinary.roots && richLoop.names.every(name => /7|9|6/.test(name)), 'Rich keeps the loop and enriches its chords');
+    await pick('sound', 'plain');
+    assert.deepEqual((await loop()).names, ordinary.names); count++;
+    await pick('level', 'hard');
+    const hard = await loop();
+    check(hard.roots === ordinary.roots && hard.size.every((n, i) => n >= ordinary.size[i]) && hard.size.includes(5) && hard.highest >= 72, 'Hard plays the same loop with more notes, up to the top of the range');
+    await pick('level', 'easy');
+    check((await loop()).size.every(n => n === 3), 'Easy chords have three notes');
+    await pick('level', 'medium');
+    await page.evaluate(() => { const p = __elaia.progressions; p.wish.qualities.fill(''); p.change(['5:m', '1:', '8:', '3:']); });
+    await pick('reach', 'low');
+    check((await loop()).sides.every(midi => [48, 51].includes(midi)), 'The top shell with C3 and E♭3 uses no other bottom note');
+    await page.click('#progression-back');
+    check((await loop()).names.join() === 'Fm,Db,Ab,Eb' && await page.locator('#progression-card [data-reach="all"]').getAttribute('aria-pressed') === 'true', 'Previous idea brings back a loop that no longer fitted, with its choices');
+    await pick('reach', 'top');
+    check(!(await loop()).sides.length, 'Top shell stays on the top shell');
+    await pick('level', 'hard');
+    check(await page.locator('#progression-result').isHidden() && (await page.textContent('#progression-empty')).includes('Try Medium'), 'A choice without loops says so and offers the nearest one that works');
+    await page.click('.choice-way-out');
+    check((await state(page)).ids.length === 4 && await page.locator('#progression-card [data-level="medium"]').getAttribute('aria-pressed') === 'true', 'Taking the offer gives a loop again');
+    await pick('reach', 'all');
     await page.locator('.progression-chord').nth(1).click();
     const swap = page.locator('#progression-swaps .chord-chip').first(), name = await swap.textContent();
     await swap.click();
     check(await page.locator('.progression-chord b').nth(1).textContent() === name, 'A suggested replacement takes the chosen place');
+    await pick('level', 'easy');
+    await page.evaluate(() => { const p = __elaia.progressions; p.change(['5:m', '8:', '0:m', '8:']); p.audition(1); });
+    check(await page.locator('#progression-swaps .chord-chip').count() === 0 && (await page.textContent('#progression-hint')).includes('only chord'), 'A chord without alternatives says so');
 
     await page.evaluate(() => {
       window.struck = []; const strike = __elaia.audio.strike.bind(__elaia.audio);
@@ -93,22 +124,34 @@ function check(value, message) { assert.ok(value, message); count++; }
     await page.click('#play-notes-tab');
     check(!(await state(page)).looping && await page.locator('#chords').isVisible(), 'Leaving the tab stops the loop');
 
-    // Low notes: every chord stands on one, any can be left out, and one chord can choose.
+    // Low notes: every chord stands on one, and one chord can choose another.
     const basses = () => page.evaluate(() => __elaia.progressions.shapes.map(s => s[0].midi));
-    const lowNotes = page.locator('#progression-card [data-low-notes] button');
     await page.click('#play-progressions-tab');
-    assert.deepEqual(await lowNotes.allTextContents(), ['F2', 'C3', 'E♭3']); count++;
+    await pick('level', 'medium');
     check((await basses()).every(midi => [41, 48, 51].includes(midi)), 'Every chord stands on the ding or a big bottom note');
-    await lowNotes.nth(0).click();
-    check(!(await basses()).includes(41) && await lowNotes.nth(0).getAttribute('aria-pressed') === 'false', 'A low note left out disappears from the loop');
-    await lowNotes.nth(0).click();
     await page.evaluate(() => { const p = __elaia.progressions; p.wish.qualities.fill(''); p.change(['5:m', '1:', '8:', '3:']); });
     await page.locator('.progression-chord').nth(2).click();
     const other = page.locator('#progression-bass-notes [aria-pressed=false]'), wanted = await other.textContent();
     await other.click();
     check(await page.locator('.progression-chord').nth(2).locator('.low').textContent() === wanted, 'A chord can stand on another of its low notes');
     await page.click('#play-notes-tab');
-    check(await page.evaluate(() => __elaia.chords.slice(0, 6).every(c => c.notes[0].midi <= 51)), 'The chord list leads with chords that use the low notes');
+    // The chord list answers the same three questions.
+    const list = () => page.evaluate(() => __elaia.chords.map(c => ({ name: c.plainSymbol, notes: c.notes.map(n => n.midi), bottoms: c.notes.filter(n => n.side === 'bottom').map(n => n.midi) })));
+    const ask = (key, value) => page.click(`#chord-card [data-${key}="${value}"]`);
+    check((await list()).map(c => c.name).sort().join() === 'Ab,Bbm,Cm,Db,Eb,Fm' && (await list()).every(c => c.notes[0] <= 58), 'The chord list opens on the plain chords, standing on low notes');
+    check(await page.locator('.chord-chip').first().locator('.chord-range i').count() === (await list())[0].notes.length, 'A chord button shows where its notes lie');
+    await ask('level', 'easy'); await ask('reach', 'top');
+    const simple = await list();
+    check(simple.length === 3 && simple.every(c => c.notes.length === 3 && !c.bottoms.length), 'Easy chords on the top shell need three top notes');
+    check(await page.locator('#progression-card [data-reach="top"]').getAttribute('aria-pressed') === 'true', 'Both tabs share one choice');
+    await ask('sound', 'both');
+    check(await page.locator('#chords .chord-group').allTextContents().then(names => names.join() === 'Major and minor,Rich'), 'Plain and rich chords are listed apart');
+    await page.click('#chord-sweep');
+    check((await list()).some(c => c.notes.length > 5 && !c.bottoms.length) && !await page.locator('#chord-card [data-level].active').count(), 'A full sweep plays every matching note of the chosen part');
+    await ask('level', 'medium');
+    check((await list()).every(c => c.notes.length <= 5) && await page.locator('#chord-sweep').getAttribute('aria-pressed') === 'false', 'Choosing a level leaves the sweep');
+    await ask('sound', 'plain'); await ask('reach', 'all');
+    await page.evaluate(() => { const p = __elaia.progressions; p.change(['5:m', '1:', '8:', '3:']); p.setBass(2, 51); });
 
     const kept = await state(page), keptBasses = await basses();
     await page.reload();
@@ -116,6 +159,10 @@ function check(value, message) { assert.ok(value, message); count++; }
     assert.deepEqual((await state(page)).ids, kept.ids); count++;
     assert.deepEqual(await basses(), keptBasses); count++;
     check(await page.evaluate(() => __elaia.progressions.wish.rhythm === 'six-eight'), 'The rhythm is remembered');
+    await page.click('#chord-card [data-level="hard"]'); await page.reload();
+    await page.waitForFunction(() => window.__elaia?.renderer?.positions.length === 17);
+    check(await page.locator('#chord-card [data-level="hard"]').getAttribute('aria-pressed') === 'true', 'The kind of chords is remembered');
+    await page.click('#chord-card [data-level="medium"]');
     await page.evaluate(async () => {
       const { createLayout, PRESETS } = await import(new URL('model.mjs', location.href).href);
       __elaia.commit(createLayout(PRESETS.find(p => p.id === 'f2-low-pygmy-16')), { custom: false });
@@ -133,17 +180,17 @@ function check(value, message) { assert.ok(value, message); count++; }
       const phone = viewport.width < 700;
       const opened = await open({ viewport, hasTouch: phone, isMobile: phone });
       await opened.page.evaluate(() => __elaia.setPlayTab('progressions'));
-      await opened.page.evaluate(() => { const p = __elaia.progressions; p.wish.size = 4; p.refresh(); p.audition(1); });
+      await opened.page.evaluate(() => { const p = __elaia.progressions; __elaia.harmony.adopt({ sound: 'rich', level: 'hard', reach: 'all' }); p.refresh(); p.audition(1); });
       const overflow = await opened.page.evaluate(() => {
         const card = document.getElementById('progression-card').getBoundingClientRect();
         return [...document.querySelectorAll('#progression-card *')].filter(el => el.getBoundingClientRect().right > card.right + 1).map(el => el.id || el.className || el.tagName)
-          .concat([...document.querySelectorAll('.progression-chord,.progression-swaps .chord-chip,.play-tabs button')].filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent));
+          .concat([...document.querySelectorAll('.progression-chord,.progression-swaps .chord-chip,.play-tabs button,.choice-row button')].filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent));
       });
       assert.deepEqual(overflow, [], `Everything fits at ${viewport.width}px`); count++;
       if (phone) check(await opened.page.evaluate(() => [...document.querySelectorAll('#progression-card button:not([disabled]),#progression-card select')].every(el => el.getBoundingClientRect().height >= 40)), `${viewport.width}px controls are finger-sized`);
       await opened.context.close();
     }
     assert.deepEqual(errors, []); count++;
-    console.log(`Elaia progressions: ${count} checks passed — ideas, minor/major wishes, swaps, low notes, rhythms, loops, playing along, persistence, and small screens.`);
+    console.log(`Elaia progressions: ${count} checks passed — ideas, kinds of chords, minor/major wishes, swaps, low notes, rhythms, loops, playing along, persistence, and small screens.`);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exit(1); });

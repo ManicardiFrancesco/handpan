@@ -48,24 +48,32 @@ included in the published site; other instruments retain their existing tuning.
   D Aegean 18 is the default. The earlier generated presets are removed.
 - F2 Low Pygmy 17 and 16 are also in the library. Ayasa publishes no F2 Pygmy
   model: these use the makers' common tunings on measured Ayasa fields.
-- Each chord has one button. 3 notes (the default) and 4 notes list chords of
-  that size, each played as one shape: one field per chord tone, standing on a
-  big low note (two in a four-note chord) with the rest close together on the
-  top shell. The root carries the chord where it can. All arpeggiates every matching
-  field across both shells and all octaves, including equal pitches on both
-  shells. Notes ascend at 180 ms each and their fields stay marked on the
-  instrument; bottom fields show through the top. Manual playing during the
-  arpeggio, damping, or another sequence cancels it.
-- Low notes lists the instrument's deep fields: its ding, its lowest note, and
-  everything up to E3. Chords are built on the lit ones, and both the chord list
-  and new progressions lead with chords they carry. Tapping one leaves it out;
-  with none lit, chords stay compact in the middle register. In a progression,
-  Stands on moves one chord to another of its low notes.
+- Chords and Progressions share three questions, remembered on the device:
+  - Sound: Major/minor lists the plain chords, Rich the suspended, seventh, and
+    other longer ones, Both puts them side by side.
+  - Level: Easy is three notes with at most one on the bottom shell. Medium is
+    mostly four, Hard mostly five. Every note past three and every bottom note
+    makes a chord harder, the small bottom notes more than the big ones.
+  - Play on: the top shell, the top shell with its two big bottom notes (their
+    names are on the button), or all notes. Instruments with two bottom notes or
+    fewer skip the middle step.
+  When nothing fits, the page offers the nearest choice that does.
+- Each chord has one button. Its dots show where its notes lie between the
+  instrument's lowest and highest note. A chord stands on a big low note (the
+  ding, the lowest note, or anything up to E3), on its root where it can, and
+  the rest opens evenly towards the top of the range, repeating a chord note
+  higher up when there is room. A seventh or ninth chord may leave out its fifth.
+- Full sweep arpeggiates every matching field of the chosen part across all
+  octaves, including equal pitches on both shells. Notes ascend at 180 ms each
+  and their fields stay marked on the instrument; bottom fields show through the
+  top. Manual playing during the arpeggio, damping, or another sequence cancels it.
 - Progressions builds chord loops the instrument can play. A feeling, the
-  number of chords, and 3 or 4 notes in each give a first idea; New idea offers
-  another and the arrow brings back the last one. Under each chord, Minor,
-  Major, or Open (suspended) fixes its kind. Tapping a chord plays it and
-  suggests replacements. Play loop repeats the chords at three speeds and marks
+  number of chords, and the kind of chords give a first idea; New idea offers
+  another and the arrow brings back the last one. A loop keeps its chords when
+  their kind changes: F minor becomes Fm7 in Rich, and new loops in Both alternate
+  plain and rich chords. Under each chord, Minor, Major, or Open (suspended)
+  fixes its quality. Tapping a chord plays it, suggests replacements, and lets it
+  stand on another low note. Play loop repeats the chords at three speeds and marks
   each one on the instrument while you play over it. The last loop is
   remembered on the device.
 - Rhythm sets how a loop is played: Even, 5 + 7 (the default), 7/8, 5/8, 3-3-2,
@@ -79,15 +87,18 @@ included in the published site; other instruments retain their existing tuning.
   produce a soft blue pulse through the nearer steel. Both appear together
   for partly visible notes, including when the field's own curved shell hides
   part of it. The glow follows rotation and zoom; damping clears both colors.
-- Nine chords of the chosen size are listed first, common ones on low notes leading; Show all
-  lists the rest.
+- Nine chords are listed first, common ones on low notes leading; Show all lists
+  the rest.
 - Listen → Top notes, Bottom notes, or All notes plays every chosen field
   from lowest to highest, one note every 600 ms. Stop, tapping the active
   demo again, manual playing, or entering Customize ends the sequence.
   Switching demos starts the new sequence from its lowest note.
   Required recordings finish loading before the sequence begins.
 - Adjust volume and room ambience or damp all notes.
-- Switch among ember bronze, brushed steel, and rose copper finishes.
+- Choose a finish: twelve colours (plain steels, tinted ones, and two that
+  change from centre to rim), a polished, satin or matte surface, and a
+  decoration: spiral, rings, mandala, dots, flower of life, sun rays,
+  hammered, or two-tone notes. Every combination works, on both shells.
 - Keyboard: Space, A–;, Q–P, then Z–N and punctuation. Shift softens strikes,
   Alt increases force, and M damps. The keyboard button shows assignments.
 
@@ -269,8 +280,18 @@ and the physical model are self-contained.
   and draws 4 to 64 samples per pixel, whichever stays under 4 ms; slower
   devices, and software rendering, keep drawing directly. Samples come from a buffer up to four times
   larger per side, drawn repeatedly with sub-pixel shifts, and are averaged
-  in linear light. A much larger window is measured again, and a run of slow
-  frames lowers the number.
+  in linear light. A run of slow frames lowers the number until a later,
+  quieter measurement restores it; idle frames between the movements of a
+  slow drag do not count. Measuring again never lowers it, because an idle
+  GPU runs far below its speed. A much larger window is measured afresh.
+- `finishes.mjs`: colours, surfaces and decorations as data, with the rules
+  that keep them valid in saved and shared layouts.
+- `decorations.mjs`: the decorations as vector drawings that follow each
+  instrument's own notes, and the hammer marks.
+- `decoration-map.mjs`: puts them in a texture, 4096 pixels per shell on a
+  desktop, redrawn when the notes move. The shader turns the drawn area into
+  engraving, grooves, dents or notes of another colour.
+- `finish-picker.js`: the Finish panel, shared with Sound & tuning.
 - `fine-detail.mjs`, `fine-worker.js`: on devices that draw 16 samples or
   more, workers prepare a 4096-pixel normal map per shell and a denser mesh
   along the edges of domes and dimples once the instrument stops changing.
@@ -281,8 +302,11 @@ and the physical model are self-contained.
   AudioWorklet supplies tuned modal synthesis, shell/cavity percussion,
   sympathetic resonance, stereo placement and convolution reverb.
 - `playback.mjs`: all-register chord arpeggios and ordered shell demo sequences.
-- `voicings.mjs`: the instrument's low notes, three- and four-note shapes that
-  stand on them, and smooth movement between consecutive chords.
+- `chord-choice.mjs`: the kinds of chords a player can ask for, and which fields
+  each part of the instrument has.
+- `voicings.mjs`: the instrument's low notes, the three- to five-note shapes that
+  stand on them, how hard each is, and smooth movement between consecutive chords.
+- `chord-panel.js`: the three questions, the chord list, and stored choices.
 - `rhythms.mjs`: the loop patterns, one line of text each, and their steps.
 - `progressions.mjs`: scores every playable loop by its distance from a home
   chord, the steps between chords, the low notes, and the mood; replacements and descriptions.
@@ -309,6 +333,8 @@ target devices before production release.
 
 ```sh
 node tests/elaia.test.mjs
+node tests/elaia-supersampler.test.mjs
+node tests/elaia-finishes.test.mjs
 node tests/elaia-browser.test.cjs http://127.0.0.1:8080
 node tests/elaia-samples-browser.test.cjs http://127.0.0.1:8080
 node tests/elaia-arrangement-browser.test.cjs http://127.0.0.1:8080
@@ -316,6 +342,7 @@ node tests/elaia-visibility-browser.test.cjs http://127.0.0.1:8080
 node tests/elaia-specs-browser.test.cjs http://127.0.0.1:8080
 node tests/elaia-progressions-browser.test.cjs http://127.0.0.1:8080
 node tests/elaia-antialiasing-browser.test.cjs http://127.0.0.1:8080
+node tests/elaia-finishes-browser.test.cjs http://127.0.0.1:8080
 ```
 
 The browser test requires Playwright. Set `PW` to an installed Playwright

@@ -1,10 +1,11 @@
 import { HandpanRenderer } from './renderer.js';
 import { ElaiaAudio } from './audio.js';
-import { findChords } from '../src/theory/chords.js';
-import { chordArpeggio, demoFields } from './playback.mjs';
-import { compactVoicing, lowFields, lowSupport } from './voicings.mjs';
-import { chordName, chordFullName, usesFlats } from './spelling.mjs';
+import { demoFields } from './playback.mjs';
+import { usesFlats } from './spelling.mjs';
+import { ChordPanel } from './chord-panel.js';
 import { ProgressionPanel } from './progression-panel.js';
+import { FinishPicker } from './finish-picker.js';
+import { keepLook } from './finishes.mjs';
 import { addToneField, removeToneField, nextNote, scalePitches, placementStatus, originalLayout, setPlayingPosition, canAutoArrange } from './arrangement.mjs';
 import {
   PRESETS, MAX_FIELDS, MIDI_MIN, MIDI_MAX, KEYS, clone, createLayout,
@@ -16,9 +17,7 @@ import {
 import { fieldShape, fieldGeometry, bodyDiameter } from './geometry.mjs';
 import { allowedNote, stepNote, sizeForNote, dragAngle, noteDimensions } from './tonefields.mjs';
 
-const CHORD_PREVIEW = 9, LOW_RANK = 12;
-const CURRENT_KEY = 'elaia.current.v1', LIBRARY_KEY = 'elaia.library.v1', CHORD_SIZE_KEY = 'elaia.chord-size.v1', LOW_KEY = 'elaia.unused-low-notes.v1';
-const CHORD_SIZES = ['3', '4', 'all'];
+const CURRENT_KEY = 'elaia.current.v1', LIBRARY_KEY = 'elaia.library.v1';
 const $ = id => document.getElementById(id);
 const make = (tag, className, text) => {
   const el = document.createElement(tag);
@@ -39,12 +38,13 @@ class Elaia {
     this.keyboard = false; this.history = []; this.future = []; this.pointers = new Map();
     this.playTimers = new Set(); this.playGeneration = 0; this.noteTimers = new Map(); this.demo = null;
     this.fieldLabels = new Map();
-    this.showBottom = false; this.showAllChords = false; this.chordSize = '3'; this.focusNotes = null; this.unusedLow = new Set();
+    this.showBottom = false; this.focusNotes = null;
     this.library = []; this.storageAvailable = true;
+    this.recoveryWait = 3000; // Until the drawing speed is measured again, in milliseconds.
     this.layout = createLayout();
     this.restore();
     this.flats = usesFlats(this.layout.fields.map(f => f.midi));
-    this.progressions = new ProgressionPanel(this);
+    this.harmony = new ChordPanel(this); this.progressions = new ProgressionPanel(this); this.finishes = new FinishPicker(this);
     try {
       this.renderer = new HandpanRenderer($('instrument'));
     } catch {
@@ -66,6 +66,7 @@ class Elaia {
       };
       this.animation = requestAnimationFrame(animate);
       this.renderer.onDetail = () => this.scheduleCalibration(); // Finer detail draws slower.
+      this.renderer.onSlow = () => this.recoverQuality();
       this.scheduleCalibration();
     }
     if (this.restoreError) this.toast(this.restoreError);
@@ -78,10 +79,6 @@ class Elaia {
         try { this.layout = restoreCurrent(current); }
         catch { this.restoreError = 'Your last layout could not be restored. Starting with Ayasa D Aegean 18.'; }
       }
-      const size = loadStorage(localStorage, CHORD_SIZE_KEY, '3');
-      if (CHORD_SIZES.includes(size)) this.chordSize = size;
-      const unused = loadStorage(localStorage, LOW_KEY, []);
-      if (Array.isArray(unused)) this.unusedLow = new Set(unused.filter(Number.isInteger));
       const saved = loadStorage(localStorage, LIBRARY_KEY, []);
       if (Array.isArray(saved)) {
         this.library = saved.slice(0, 100).flatMap(entry => {
@@ -138,14 +135,23 @@ class Elaia {
   }
 
   /** Measure drawing speed once the page is quiet, so loading does not count against it. */
-  scheduleCalibration() {
+  scheduleCalibration(wait = 600) {
     clearTimeout(this.calibration);
     this.calibration = setTimeout(() => {
       // A glowing note takes extra drawing, so measuring over it would misjudge the device.
       const busy = this.pointers.size || this.playTimers.size || performance.now() / 1000 < this.renderer.activeUntil;
       if (document.hidden || busy) this.scheduleCalibration();
-      else this.renderer.calibrate();
-    }, 600);
+      else {
+        this.renderer.calibrate();
+        if (this.renderer.sampler.improvable) this.recoverQuality();
+      }
+    }, wait);
+  }
+
+  /** The device may only have been busy: measure it again later, less and less often. */
+  recoverQuality() {
+    this.scheduleCalibration(this.recoveryWait);
+    this.recoveryWait = Math.min(this.recoveryWait * 2, 300_000);
   }
 
   resize() {
@@ -193,10 +199,10 @@ class Elaia {
     if (this.renderer) {
       this.renderer.layout = this.layout;
       this.renderer.selected = this.selected; this.renderer.edit = this.editing;
-      if (geometry) this.renderer.build(this.layout);
+      if (geometry) this.renderer.build(this.layout); else this.renderer.restyle();
       this.renderer.dirty = true;
     }
-    this.renderNotes(); this.renderChords(); this.progressions.sync(); this.renderDemo(); this.renderInfo(); this.renderInspector(); this.renderAdd(); this.renderHistory();
+    this.renderNotes(); this.harmony.render(); this.progressions.sync(); this.renderDemo(); this.renderInfo(); this.renderInspector(); this.renderAdd(); this.renderHistory();
   }
 
   renderInfo() {
@@ -218,7 +224,7 @@ class Elaia {
     $('restore-original').hidden = !canRestore;
     document.body.classList.toggle('can-restore', !!canRestore);
     markActive('[data-pitch]', 'pitch', this.layout.a4);
-    markActive('[data-finish]', 'finish', this.layout.finish);
+    this.finishes.sync();
     this.renderSampleStatus();
   }
 
@@ -268,63 +274,6 @@ class Elaia {
       this.setView(field.side);
     }
     this.play(field.id);
-  }
-
-  renderChords() {
-    const notes = this.layout.fields.filter(f => f.midi !== null).map(({ midi, id, side }) => ({ midi, id, side }));
-    const every = this.chordSize === 'all';
-    const all = findChords(notes, { minNotes: 3, tonicPc: notes[0]?.midi % 12 })
-      .filter(chord => every || chord.type.iv.length === +this.chordSize);
-    const low = every ? [] : this.lowNotes;
-    // Common chords still lead, but those built on a big low note move ahead.
-    const rank = chord => chord.score + lowSupport(chord, low) * LOW_RANK;
-    if (low.length) all.sort((a, b) => rank(b) - rank(a));
-    this.renderLowNotes();
-    markActive('[data-chord-size]', 'chordSize', this.chordSize);
-    this.chords = this.showAllChords ? all : all.slice(0, CHORD_PREVIEW);
-    $('chords-toggle').hidden = all.length <= CHORD_PREVIEW;
-    $('chords-toggle').textContent = this.showAllChords ? 'Show fewer' : `Show all ${all.length} chords`;
-    $('chords-toggle').setAttribute('aria-expanded', String(this.showAllChords));
-    $('chords').replaceChildren();
-    this.chords.forEach(chord => {
-      chord.notes = every ? chordArpeggio(chord, notes).notes : compactVoicing(chord, notes, low);
-      const names = chord.notes.map(n => this.note(n.midi));
-      const button = make('button', 'chord-chip', chordName(chord, this.flats));
-      button.dataset.chord = chord.plainSymbol;
-      button.title = `${chordFullName(chord, this.flats)} · ${names.join(' · ')}`;
-      button.setAttribute('aria-label', `Arpeggiate ${chordFullName(chord, this.flats)}: ${names.join(', ')}`);
-      button.onclick = () => this.strum(chord, button);
-      $('chords').append(button);
-    });
-    $('chord-detail').textContent = every ? 'Choose a chord to hear every matching note, low to high.'
-      : `Choose a chord to hear its ${this.chordSize} notes and see where they are.`;
-    if (!this.chords.length) $('chords').append(make('p', 'editor-hint', 'Add a few more notes to discover harmonies.'));
-  }
-
-  /** The big low notes chords stand on, without those the player left out. */
-  get lowNotes() { return lowFields(this.layout.fields).map(f => f.midi).filter(midi => !this.unusedLow.has(midi)); }
-
-  renderLowNotes() {
-    const fields = lowFields(this.layout.fields);
-    document.querySelectorAll('[data-low-notes]').forEach(container => {
-      container.parentElement.hidden = !fields.length || (container.dataset.lowNotes === 'chords' && this.chordSize === 'all');
-      const focused = [...container.children].indexOf(document.activeElement);
-      container.replaceChildren(...fields.map(({ midi, side }) => {
-        const used = !this.unusedLow.has(midi), button = make('button', `low-chip ${side}`, this.note(midi));
-        button.classList.toggle('active', used); button.setAttribute('aria-pressed', String(used));
-        button.setAttribute('aria-label', `Build chords on ${this.note(midi)}`);
-        button.onclick = () => this.toggleLowNote(midi);
-        return button;
-      }));
-      container.children[focused]?.focus();
-    });
-  }
-
-  toggleLowNote(midi) {
-    if (!this.unusedLow.delete(midi)) this.unusedLow.add(midi);
-    this.writeStorage(LOW_KEY, [...this.unusedLow]);
-    if (!this.progressions.looping) this.damp();
-    this.renderChords(); this.progressions.refresh();
   }
 
   renderDemo() {
@@ -379,6 +328,9 @@ class Elaia {
     this.demo = null; this.renderDemo(); this.focus(null); this.progressions.stopped();
   }
 
+  /** The chords on offer, each with the notes it plays. */
+  get chords() { return this.harmony.chords; }
+
   /** Mark these fields on the instrument, whichever shell faces the player. */
   focus(ids) {
     this.focusNotes = ids && new Set(ids);
@@ -391,14 +343,6 @@ class Elaia {
       if (generation === this.playGeneration) callback();
     }, delay);
     this.playTimers.add(timer);
-  }
-
-  async strum(chord, button) {
-    const generation = await this.playNotes(chord.notes);
-    if (generation === null) return;
-    button.classList.add('sounding');
-    $('chord-detail').textContent = `${chordFullName(chord, this.flats)} · ${chord.notes.map(n => this.note(n.midi)).join(' · ')}`;
-    this.schedule(() => button.classList.remove('sounding'), chord.notes.length * 180 + 500, generation);
   }
 
   /** Arpeggiate notes low to high and mark them; null when something else took over. */
@@ -461,8 +405,8 @@ class Elaia {
     for (const [selector, target, home] of [
       ['.sound-controls', 'tuning-playback', 'playback-home'],
       ['.ambience-control', 'tuning-space', 'space-home'],
-      ['.finish-control', 'tuning-finish', 'finish-home'],
     ]) $(value ? target : home).append(document.querySelector(selector));
+    this.finishes.dock(value);
     if (value) {
       window.scrollTo({ top: 0, behavior: 'instant' });
     } else this.tool = 'select';
@@ -848,7 +792,7 @@ class Elaia {
       button.append(make('b', '', p.title), make('span', '', `${p.bottomFrom ?? p.iv.length} top · ${p.bottomFrom === undefined ? 0 : p.iv.length - p.bottomFrom} bottom · ${p.family}`),
         make('small', '', p.note));
       button.onclick = () => {
-        const next = createLayout(p); next.a4 = this.layout.a4; next.finish = this.layout.finish;
+        const next = createLayout(p); next.a4 = this.layout.a4; keepLook(next, this.layout);
         this.selected = null; this.commit(next, { custom: false }); this.setView('top');
         $('scale-dialog').close();
       };
@@ -973,10 +917,6 @@ class Elaia {
     document.querySelectorAll('[data-space]').forEach(b => { b.onclick = () => {
       this.audio.space = b.dataset.space; this.audio.mix(); markActive('[data-space]', 'space', b.dataset.space);
     }; });
-    document.querySelectorAll('[data-finish]').forEach(b => { b.onclick = () => {
-      const next = clone(this.layout); next.finish = b.dataset.finish;
-      this.commit(next, { custom: false, audio: false, geometry: false });
-    }; });
     $('keyboard-btn').onclick = () => {
       this.keyboard = !this.keyboard; $('keyboard-btn').setAttribute('aria-pressed', String(this.keyboard));
       this.renderNotes(); if (this.renderer) this.renderer.dirty = true;
@@ -1033,11 +973,6 @@ class Elaia {
     $('undo-btn').onclick = () => this.travel(true); $('redo-btn').onclick = () => this.travel(false);
     $('reset-layout').onclick = () => this.restoreOriginal();
     $('restore-original').onclick = () => this.restoreOriginal();
-    $('chords-toggle').onclick = () => { this.showAllChords = !this.showAllChords; this.renderChords(); };
-    document.querySelectorAll('[data-chord-size]').forEach(b => { b.onclick = () => {
-      this.chordSize = b.dataset.chordSize; this.showAllChords = false;
-      this.writeStorage(CHORD_SIZE_KEY, this.chordSize); this.cancelStrum(); this.renderChords();
-    }; });
     $('save-btn').onclick = () => this.openSave();
     $('library-btn').onclick = () => { this.renderLibrary(); $('library-dialog').showModal(); };
     $('new-save-btn').onclick = () => { $('library-dialog').close(); this.openSave(); };

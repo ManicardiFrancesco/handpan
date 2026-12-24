@@ -14,7 +14,7 @@ const SAMPLES = [1, 4, 9, 16, 32, 64];
 const BUDGET_MS = 4;             // Leaves most of a frame free, even at 144 Hz.
 const MAX_PIXELS = 36_000_000;   // About 290 MB of colour and depth.
 const MAX_SCALE = 4;
-const TRIALS = 6;                // An idle GPU needs a few frames to clock up.
+const PATIENCE_MS = 100;         // An idle GPU needs a moment to clock up, and a page to finish loading.
 const SLOW_FRAME_MS = 40;        // Below 25 frames a second, smooth motion matters more.
 const SLOW_FRAMES = 20;
 const GOLDEN = 0.618034;
@@ -78,6 +78,7 @@ export class Supersampler {
   constructor(gl, { now = () => performance.now(), backdrop = [0, 0, 0] } = {}) {
     this.gl = gl; this.now = now; this.backdrop = backdrop; this.programs = new Map();
     this.samples = 1;              // Per pixel: what this device was measured to afford.
+    this.best = 1;                 // The most it ever afforded.
     this.plan = { scale: 1, passes: 1 }; // How the current canvas size reaches it.
     this.measuredPixels = 0; this.slowFrames = 0;
     this.limit = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
@@ -153,7 +154,13 @@ export class Supersampler {
     gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0);
   }
 
-  /** Find the most samples this device draws within the time budget. */
+  /**
+   * Find the most samples this device draws within the time budget.
+   *
+   * Measuring again can only raise the number. An idle GPU runs at a fraction
+   * of its speed, so one slow measurement does not undo a better one; real
+   * slowness shows while the picture moves, and `observe` acts on it.
+   */
   calibrate(draw) {
     const pixel = new Uint8Array(4), { gl } = this;
     const time = () => {
@@ -161,36 +168,48 @@ export class Supersampler {
       draw(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); // Waits for the GPU.
       return this.now() - from;
     };
-    const affordable = () => Array(TRIALS).fill().some(() => time() <= BUDGET_MS);
+    const within = budget => {
+      const until = this.now() + PATIENCE_MS;
+      do if (time() <= budget) return true; while (this.now() < until);
+      return false;
+    };
+    let chosen = this.measuredPixels && !this.outdated ? this.samples : 1;
     this.measuredPixels = this.width * this.height; this.slowFrames = 0;
-    this.samples = 1;
+    this.samples = chosen;
     // Measuring waits for every frame still queued. Software rendering can be
     // seconds behind after a few glowing notes, and never has time to spare.
     if (this.software) { this.release(); return; }
-    // A slow device is recognised from one normal frame and left alone.
-    let chosen = 1;
-    if (time() < BUDGET_MS * 4) {
-      for (const samples of SAMPLES.slice(1)) {
+    // A slow device is recognised from normal drawing and left alone.
+    if (chosen > 1 || within(BUDGET_MS * 4)) {
+      for (const samples of SAMPLES.filter(n => n > chosen)) {
         const { scale, passes } = this.planFor(samples);
         if (scale ** 2 * passes < samples) break; // The buffers cannot hold more.
         this.samples = samples;
-        if (!affordable() || this.samples !== samples) break; // Too slow, or memory refused.
+        if (!within(BUDGET_MS) || this.samples !== samples) break; // Too slow, or memory refused.
         chosen = samples;
       }
     }
-    this.samples = chosen;
+    this.samples = chosen; this.best = Math.max(this.best, chosen);
     if (chosen === 1) this.release();
   }
 
   /** The canvas grew well past the size that was measured. */
   get outdated() { return this.measuredPixels > 0 && this.width * this.height > this.measuredPixels * 1.5; }
 
-  /** Step down after a run of slow frames, such as a warm or busy device. */
+  /** Whether a later measurement may find more: the device was perhaps only busy. */
+  get improvable() { return this.samples < this.best || (this.samples > 1 && this.samples < SAMPLES.at(-1)); }
+
+  /**
+   * Step down after a run of slow frames, such as a warm or busy device.
+   * @param {number} frameMs time since the previous frame, or 0 when that one had nothing to draw
+   * @returns {boolean} whether the quality dropped
+   */
   observe(frameMs) {
     this.slowFrames = this.samples > 1 && frameMs > SLOW_FRAME_MS && frameMs < 250 ? this.slowFrames + 1 : 0;
-    if (this.slowFrames < SLOW_FRAMES) return;
+    if (this.slowFrames < SLOW_FRAMES) return false;
     this.samples = SAMPLES[SAMPLES.indexOf(this.samples) - 1]; this.slowFrames = 0;
     if (this.samples === 1) this.release();
+    return true;
   }
 
   program(key, source) {

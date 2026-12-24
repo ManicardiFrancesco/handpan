@@ -6,7 +6,7 @@ let count = 0;
 function check(value, message) { assert.ok(value, message); count++; }
 
 /** A stand-in GPU whose frame time grows with the pixels drawn. */
-function device({ width = 1000, height = 800, msPerMegapixel, limit = 16384, refuses = false, halfFloat = true, renderer = 'NVIDIA GeForce' }) {
+function device({ width = 1000, height = 800, msPerMegapixel: speed, limit = 16384, refuses = false, halfFloat = true, renderer = 'NVIDIA GeForce' }) {
   let clock = 0;
   const shifts = [];
   const gl = new Proxy({ canvas: { width, height }, MAX_TEXTURE_SIZE: 'size', MAX_RENDERBUFFER_SIZE: 'size', FRAMEBUFFER_COMPLETE: 'complete' }, {
@@ -21,10 +21,10 @@ function device({ width = 1000, height = 800, msPerMegapixel, limit = 16384, ref
     shifts.length = 0;
     sampler.render(shift => {
       shifts.push(shift);
-      clock += sampler.width * sampler.height * sampler.plan.scale ** 2 / 1e6 * msPerMegapixel;
+      clock += sampler.width * sampler.height * sampler.plan.scale ** 2 / 1e6 * speed;
     });
   };
-  return { sampler, gl, draw, shifts };
+  return { sampler, gl, draw, shifts, wait: ms => { clock += ms; }, run: at => { speed = at; } };
 }
 const measured = options => { const d = device(options); d.sampler.calibrate(d.draw); d.draw(); return d; };
 const samplesOf = options => measured(options).sampler.samples;
@@ -55,6 +55,23 @@ const software = device({ msPerMegapixel: 0.01, renderer: 'ANGLE (Google, Vulkan
 software.sampler.calibrate(() => { frames++; software.draw(); });
 check(frames === 1 && software.sampler.samples === 1 && software.sampler.measuredPixels > 0, 'Software rendering is recognised by name and never waited for');
 
+// Loading the page can hold up the first frame or two of a fast device.
+const loading = device({ msPerMegapixel: 0.05 });
+let late = 2;
+loading.sampler.calibrate(() => { loading.draw(); if (late-- > 0) loading.wait(40); });
+check(loading.sampler.samples === 64, 'A late first frame does not switch the antialiasing off');
+check(!loading.sampler.improvable && !slow.sampler.improvable && !software.sampler.improvable, 'The best result, and a device that never had time to spare, need no second look');
+check(measured({ msPerMegapixel: 0.5 }).sampler.improvable, 'A result in between is worth measuring again');
+
+// Between movements a desktop GPU idles at a tenth of its speed.
+const idle = measured({ msPerMegapixel: 0.05 });
+idle.run(0.5); idle.sampler.calibrate(idle.draw);
+check(idle.sampler.samples === 64, 'Measuring an idle GPU does not undo what it managed before');
+idle.gl.canvas.width = 2000; idle.sampler.calibrate(idle.draw);
+check(idle.sampler.samples === 4 && idle.sampler.improvable, 'A much larger window is measured afresh, and once more later');
+idle.run(0.02); idle.sampler.calibrate(idle.draw);
+check(idle.sampler.samples === 64, 'At full speed the next measurement finds the rest');
+
 const grown = measured({ msPerMegapixel: 0.05 });
 check(!grown.sampler.outdated, 'A measured canvas needs no new measurement');
 grown.gl.canvas.width = 3000; grown.gl.canvas.height = 1700; grown.draw();
@@ -63,15 +80,20 @@ grown.gl.canvas.width = 1000; grown.gl.canvas.height = 800; grown.draw();
 check(grown.sampler.plan.scale === 4, 'Returning to the measured size restores its buffer');
 
 const warm = measured({ msPerMegapixel: 0.05 });
+const steady = warm.sampler.observe(16);
 for (let i = 0; i < 19; i++) warm.sampler.observe(60);
 warm.sampler.observe(16);
 for (let i = 0; i < 19; i++) warm.sampler.observe(60);
 check(warm.sampler.samples === 64, 'Short hiccups do not lower the quality');
-warm.sampler.observe(60);
+const dropped = warm.sampler.observe(60);
 check(warm.sampler.samples === 32, 'A steady run of slow frames lowers it by one step');
+check(steady === false && dropped === true && warm.sampler.improvable, 'The drop is reported, so that it can be made up for later');
 for (let i = 0; i < 100; i++) warm.sampler.observe(5000);
 check(warm.sampler.samples === 32, 'Pauses between strikes are not slow frames');
 for (let i = 0; i < 200; i++) warm.sampler.observe(60);
 check(warm.sampler.samples === 1, 'It never drops below direct drawing');
+check(warm.sampler.improvable, 'Even then a device that did better before gets another chance');
+warm.sampler.calibrate(warm.draw);
+check(warm.sampler.samples === 64, 'Measuring again brings the full quality back');
 
 console.log(`Elaia supersampler: ${count} checks passed.`);

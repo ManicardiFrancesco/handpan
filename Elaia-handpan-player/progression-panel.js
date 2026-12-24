@@ -1,16 +1,16 @@
 /* The Progressions tab: pick a feeling, get a loop, hear it, change it. */
 import {
-  MOODS, chordPalette, findHome, findProgressions, pickProgression, replacementsFor,
+  MOODS, chordPalette, findHome, findProgressions, pickProgression, replacementsFor, resolveChord,
   describeProgression, familiarSong, signatureOf,
 } from './progressions.mjs';
-import { voiceSequence } from './voicings.mjs';
+import { chordShapes, voiceSequence } from './voicings.mjs';
 import { RHYTHMS, DEFAULT_RHYTHM, SPEEDS, rhythmSteps } from './rhythms.mjs';
 import { chordName, chordFullName } from './spelling.mjs';
 import { loadStorage } from './model.mjs';
 
 const STORAGE_KEY = 'elaia.progression.v1';
 const QUALITIES = { '': 'Any', minor: 'Minor', major: 'Major', open: 'Open' };
-const LENGTHS = [2, 3, 4], SIZES = [3, 4], REMEMBERED = 40, SWAPS = 4;
+const LENGTHS = [2, 3, 4], REMEMBERED = 40, SWAPS = 4;
 const LATE_MS = 400; // Later than this, pick the beat up again instead of rushing after it.
 const $ = id => document.getElementById(id);
 
@@ -18,7 +18,7 @@ export class ProgressionPanel {
   /** @param {object} app the player: layout, audio boot, scheduling and note labels */
   constructor(app) {
     this.app = app;
-    this.wish = { mood: 'melancholic', length: 4, size: 3, speed: 'medium', rhythm: DEFAULT_RHYTHM, qualities: ['', '', '', ''] };
+    this.wish = { mood: 'melancholic', length: 4, speed: 'medium', rhythm: DEFAULT_RHYTHM, qualities: ['', '', '', ''] };
     this.ids = []; this.basses = []; this.past = []; this.recent = [];
     this.looping = false; this.active = null; this.selected = null;
     this.restore(); this.bind();
@@ -29,7 +29,6 @@ export class ProgressionPanel {
       const { wish = {}, ids = [], basses = [] } = loadStorage(localStorage, STORAGE_KEY, {}) || {};
       if (wish.mood in MOODS) this.wish.mood = wish.mood;
       if (LENGTHS.includes(wish.length)) this.wish.length = wish.length;
-      if (SIZES.includes(wish.size)) this.wish.size = wish.size;
       if (Object.hasOwn(SPEEDS, wish.speed)) this.wish.speed = wish.speed;
       if (Object.hasOwn(RHYTHMS, wish.rhythm)) this.wish.rhythm = wish.rhythm;
       if (Array.isArray(wish.qualities)) this.wish.qualities = this.wish.qualities.map((_, i) => (wish.qualities[i] in QUALITIES ? wish.qualities[i] : ''));
@@ -46,7 +45,6 @@ export class ProgressionPanel {
     });
     choose('mood', mood => { this.wish.mood = mood; this.newIdea(); });
     choose('chords', length => { this.wish.length = +length; this.newIdea(); });
-    choose('voices', size => { this.wish.size = +size; this.refresh(); });
     choose('speed', speed => { this.wish.speed = speed; this.keepTime(); });
     choose('rhythm', rhythm => { this.wish.rhythm = rhythm; this.keepTime(); });
     $('progression-new').onclick = () => this.newIdea();
@@ -54,11 +52,11 @@ export class ProgressionPanel {
     $('progression-play').onclick = () => (this.looping ? this.app.damp() : this.start());
   }
 
-  get notes() { return this.app.layout.fields.filter(f => f.midi !== null); }
+  get notes() { return this.app.harmony.fields; }
   name(chord) { return chordName(chord, this.app.flats); }
-  /** What a search needs to know: the player's choices and the low notes in use. */
-  get request() { return { ...this.wish, low: this.app.lowNotes }; }
-  lowsIn(notes) { return notes.filter(n => this.app.lowNotes.includes(n.midi)); }
+  /** What a search needs to know: the wishes for this loop and the kind of chords. */
+  get request() { return { ...this.wish, ...this.app.harmony.choice }; }
+  lowsIn(notes) { const { lowNotes } = this.app.harmony; return notes.filter(n => lowNotes.includes(n.midi)); }
 
   /** A new rhythm or speed starts with the chord that is sounding. */
   keepTime() {
@@ -70,17 +68,18 @@ export class ProgressionPanel {
 
   /** Rebuild the chords for the current instrument; a loop it cannot play is replaced. */
   sync() {
-    this.palette = this.notes.length ? chordPalette(this.notes, this.wish.size) : [];
-    this.home = this.palette.length ? findHome(this.palette, this.notes, this.wish.mood, this.app.lowNotes) : null;
-    this.chords = this.ids.map(id => this.palette.find(c => c.id === id));
+    const { choice } = this.app.harmony;
+    this.palette = this.notes.length ? chordPalette(this.notes, choice) : [];
+    this.home = this.palette.length ? findHome(this.palette, this.notes, this.wish.mood) : null;
+    this.chords = this.ids.map(id => resolveChord(id, this.palette));
     if (this.chords.length !== this.wish.length || this.chords.includes(undefined)) {
       let idea = pickProgression(this.ideas(), this.recent);
       if (!idea) { this.wish.qualities.fill(''); idea = pickProgression(this.ideas(), this.recent); }
-      this.chords = idea?.chords || []; this.past = []; this.selected = null;
-      this.ids = this.chords.map(c => c.id); this.basses = [];
+      this.chords = idea?.chords || []; this.past = []; this.selected = null; this.basses = [];
     }
-    this.shapes = this.chords.length ? voiceSequence(this.chords, this.notes, this.app.lowNotes, this.basses) : [];
-    this.shown = { ids: this.ids, basses: this.basses, wish: { ...this.wish, qualities: [...this.wish.qualities] } };
+    if (this.chords.length) this.ids = this.chords.map(c => c.id);
+    this.shapes = this.chords.length ? voiceSequence(this.chords, this.notes, choice.level, this.basses) : [];
+    this.shown = { ids: this.ids, basses: this.basses, choice, wish: { ...this.wish, qualities: [...this.wish.qualities] } };
     this.render();
   }
 
@@ -112,17 +111,27 @@ export class ProgressionPanel {
     if (wasLooping) this.start();
   }
 
+  /** Keep the loop when the kind of chords changes; one that no longer fits can be brought back. */
+  follow() {
+    const { shown, past, ids } = this;
+    this.refresh();
+    const kept = this.ids.length === ids.length && ids.every((id, i) => resolveChord(id, this.palette)?.id === this.ids[i]);
+    this.past = kept || !ids.length ? past : [...past, shown].slice(-REMEMBERED);
+    this.render();
+  }
+
   back() {
     const previous = this.past.pop();
     if (!previous) return;
     this.wish = { ...previous.wish, qualities: [...previous.wish.qualities], speed: this.wish.speed, rhythm: this.wish.rhythm };
+    this.app.harmony.adopt(previous.choice);
     this.selected = null; this.change(previous.ids, { undoable: false, basses: previous.basses });
   }
 
   setQuality(index, quality) {
     this.wish.qualities[index] = quality;
     if (!quality || this.chords[index].quality === quality) { this.remember(); this.render(); return; }
-    const [best] = replacementsFor(this.chords, index, this.notes, this.request, quality);
+    const { others: [best] } = replacementsFor(this.chords, index, this.notes, this.request, quality);
     if (best) this.swap(index, best.id);
     else if (!this.newIdea()) { this.wish.qualities[index] = ''; this.remember(); this.render(); }
   }
@@ -182,8 +191,8 @@ export class ProgressionPanel {
   }
 
   render() {
-    const { mood, length, size, speed, rhythm } = this.wish;
-    for (const [attr, value] of Object.entries({ mood, chords: length, voices: size, speed, rhythm })) {
+    const { mood, length, speed, rhythm } = this.wish;
+    for (const [attr, value] of Object.entries({ mood, chords: length, speed, rhythm })) {
       document.querySelectorAll(`[data-${attr}]`).forEach(button => {
         const active = button.dataset[attr] === String(value);
         button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active));
@@ -194,12 +203,18 @@ export class ProgressionPanel {
     $('progression-back').disabled = !this.past.length;
     $('progression-play').classList.toggle('active', this.looping);
     $('progression-play-label').textContent = this.looping ? 'Stop' : 'Play loop';
-    if (!playable) return;
+    if (!playable) { this.explainEmpty(); return; }
     this.renderSlots(); this.renderDetail(); this.renderRhythm();
     const song = familiarSong(this.chords, this.home);
     $('progression-story').textContent = describeProgression(this.chords, this.home, c => this.name(c))
       + (song ? ` Same shape as ${song}.` : '');
     $('progression-legend').hidden = !this.shapes.flat().some(n => n.side === 'bottom');
+  }
+
+  explainEmpty() {
+    const { harmony } = this.app, wish = { ...this.wish, qualities: [] };
+    const works = choice => findProgressions(harmony.within(choice), { ...wish, ...choice }).length > 0;
+    $('progression-empty').replaceChildren(...harmony.explainEmpty(works, 'progressions'));
   }
 
   renderSlots() {
@@ -260,11 +275,10 @@ export class ProgressionPanel {
   markStep(index) { [...$('rhythm-steps').children].forEach((dot, i) => dot.classList.toggle('now', i === index)); }
 
   renderDetail() {
-    const index = this.selected, detail = $('progression-swaps');
-    $('progression-hint').textContent = index === null
-      ? 'Tap a chord to hear or swap it, or pick minor or major under it.'
-      : `Instead of ${chordFullName(this.chords[index], this.app.flats)}, try:`;
-    const options = index === null ? [] : replacementsFor(this.chords, index, this.notes, this.request).slice(0, SWAPS);
+    const index = this.selected, detail = $('progression-swaps'), options = index === null ? [] : this.swapsFor(index);
+    const name = index === null ? '' : chordFullName(this.chords[index], this.app.flats);
+    $('progression-hint').textContent = index === null ? 'Tap a chord to hear or swap it, or pick minor or major under it.'
+      : options.length ? `Instead of ${name}, try:` : `${name} is the only chord of this kind that fits here.`;
     this.renderBasses(index);
     const key = `${index} ${this.app.flats} ${options.map(c => c.id + c.type.sym).join(' ')}`;
     if (detail.dataset.key === key) return;
@@ -278,10 +292,17 @@ export class ProgressionPanel {
     }));
   }
 
+  /** A few other chords, and one more form of the same chord when there is one. */
+  swapsFor(index) {
+    const { others, same } = replacementsFor(this.chords, index, this.notes, this.request), form = same.slice(0, 1);
+    return [...others.slice(0, SWAPS - form.length), ...form];
+  }
+
   /** The low notes the selected chord can stand on, when there is a choice. */
   renderBasses(index) {
-    const chord = this.chords[index], deepest = this.shapes[index]?.[0].midi;
-    const fitting = chord ? this.app.lowNotes.filter(midi => chord.pcs.includes(midi % 12)) : [];
+    const { lowNotes, choice } = this.app.harmony, chord = this.chords[index], deepest = this.shapes[index]?.[0].midi;
+    const basses = chord ? chordShapes(chord, this.notes, choice.level).map(shape => shape.notes[0].midi) : [];
+    const fitting = lowNotes.filter(midi => basses.includes(midi));
     const options = fitting.length > 1 ? fitting : [];
     $('progression-basses').hidden = !options.length;
     $('progression-bass-notes').replaceChildren(...options.map(midi => {

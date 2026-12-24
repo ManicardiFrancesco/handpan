@@ -1,11 +1,12 @@
 import { PRESETS, MIDI_MIN, MIDI_MAX, MAX_FIELDS, createLayout, clone, fits, automaticField, transposeLayout } from './model.mjs';
 import { allowedNote, sizeForNote, rimAngle } from './tonefields.mjs';
+import { keepLook } from './finishes.mjs';
 
 const presetFor = layout => PRESETS.find(p => p.id === layout.preset) || PRESETS.find(p => p.profile === layout.arrangement);
 export function originalLayout(layout) {
   const next = createLayout(presetFor(layout) || PRESETS[0]);
-  next.a4 = layout.a4; next.finish = layout.finish;
-  return next;
+  next.a4 = layout.a4;
+  return keepLook(next, layout);
 }
 function factory(layout) {
   const preset = presetFor(layout);
