@@ -1092,3 +1092,16 @@ export const SAMPLE_BANKS = {
     }
   }
 };
+
+// Generic recordings for the composed F2 Low Pygmy layouts. No F2 recording is
+// published: the ding plays F#2 one semitone down.
+const pick = (bank, notes) => Object.fromEntries(notes.map(note => [note, SAMPLE_BANKS[bank][note]]));
+const F2_PYGMY_BANK = {
+  ...pick('fis2-nordlys-16', ['F#2']),
+  ...pick('c-ashakiran-17', ['C3', 'F3', 'G3', 'C4', 'F4', 'G4', 'C5']),
+  ...pick('b2-aavartan-17', ['D#3', 'G#3', 'Bb3', 'C#4', 'D#4', 'G#4', 'C#5', 'D#5']),
+  ...pick('elements-d-kurd-15', ['F5']),
+  ...pick('d-ashakiran-19', ['G5']),
+};
+SAMPLE_BANKS['f2-low-pygmy-17'] = F2_PYGMY_BANK;
+SAMPLE_BANKS['f2-low-pygmy-16'] = F2_PYGMY_BANK;

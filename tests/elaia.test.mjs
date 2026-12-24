@@ -3,19 +3,26 @@ import { buildInstrument } from '../src/model/instrument.js';
 import {
   PRESETS, MAX_FIELDS, MIDI_MIN, MIDI_MAX, createLayout, validateLayout,
   transposeLayout, fits, audioLayout, encodeLayout, decodeLayout, clone,
-  automaticField, arrangementInfo, restoreCurrent, titleFor, nextTranspose,
+  automaticField, arrangementInfo, restoreCurrent, titleFor, nextTranspose, nameOf,
 } from '../Elaia-handpan-player/model.mjs';
 import { fieldGeometry, shellGeometry, portRadius, bodyDiameter } from '../Elaia-handpan-player/geometry.mjs';
 import { HandpanSurface } from '../Elaia-handpan-player/surface.mjs';
 import { sampleFor } from '../Elaia-handpan-player/sample-player.mjs';
 import { findChords } from '../src/theory/chords.js';
 import { chordArpeggio, demoFields } from '../Elaia-handpan-player/playback.mjs';
+import { compactVoicing, voiceSequence } from '../Elaia-handpan-player/voicings.mjs';
+import { usesFlats, chordName } from '../Elaia-handpan-player/spelling.mjs';
+import {
+  MOODS, chordPalette, findHome, findProgressions, pickProgression, replacementsFor,
+  describeProgression, familiarSong, signatureOf,
+} from '../Elaia-handpan-player/progressions.mjs';
 import { addToneField, removeToneField, nextNote, scalePitches, canAutoArrange, placementStatus, originalLayout, setPlayingPosition } from '../Elaia-handpan-player/arrangement.mjs';
 import { allowedNote, noteDimensions, sizeForNote, rimAngle, dragAngle, stepNote } from '../Elaia-handpan-player/tonefields.mjs';
 
 let assertions = 0;
 const check = (condition, message) => { assert.ok(condition, message); assertions++; };
-check(PRESETS.length === 15 && PRESETS.every(p => p.family === 'Ayasa' && p.profile), 'Only the fifteen published Ayasa instruments are selectable');
+check(PRESETS.filter(p => p.family === 'Ayasa' && p.profile).length === 15, 'All fifteen published Ayasa instruments are selectable');
+check(PRESETS.filter(p => p.family !== 'Ayasa').map(p => p.id).join(',') === 'f2-low-pygmy-17,f2-low-pygmy-16', 'Only the two F2 Low Pygmy tunings are added to the Ayasa library');
 check(PRESETS.filter(p => p.title === 'D Aegean 18').length === 1 && PRESETS[0].profile === 'd-aegean-18', 'D Aegean 18 is the unambiguous default');
 for (const preset of PRESETS) {
   const layout = createLayout(preset);
@@ -28,7 +35,9 @@ for (const preset of PRESETS) {
     check(!!g && g.side === f.side && g.boundary.length >= 48 && g.inner.length >= 40, 'Every factory field retains the published contours and physical geometry');
     check(p.every(Number.isFinite) && Math.abs(Math.hypot(...p.slice(3)) - 1) < 1e-6, 'Every measured cap has a finite unit normal');
     const sample = sampleFor(layout, f);
-    check(sample.midi === f.midi && sample.rate === 1 && sample.url.includes('.mp3'), 'Every factory field has the exact published preview sample mapping');
+    // No F2 recording is published, so that ding alone plays F#2 a semitone down.
+    const recorded = f.midi === 41 ? 42 : f.midi;
+    check(sample.midi === recorded && Math.abs(sample.rate - 2 ** ((f.midi - recorded) / 12)) < 1e-12 && sample.url.includes('.mp3'), 'Every factory field has the exact published preview sample mapping');
   });
   const { scale, fields } = audioLayout(layout);
   const instrument = buildInstrument(scale, { a4: 432, idealPartials: true });
@@ -195,6 +204,22 @@ assert.deepEqual(restoreCurrent(oldPublished), aegean); assertions++;
 const pygmy = createLayout(PRESETS.find(p => p.id === 'fis-low-pygmy-21'));
 check(pygmy.fields[0].midi === 54, 'Ayasa F# Low Pygmy 21 has an F#3 ding');
 check(pygmy.fields.filter(f => f.side === 'bottom').map(f => f.midi).join(',') === '50,52,59,62,71,74,81,83,85', 'Pygmy underside matches the manufacturer pitch inventory');
+const pitches = (layout, side) => layout.fields.filter(f => f.side === side).map(f => f.midi).join(',');
+const symbols = layout => new Set(findChords(layout.fields).map(c => c.plainSymbol));
+const [f2Pygmy17, f2Pygmy16] = [17, 16].map(count => createLayout(PRESETS.find(p => p.id === `f2-low-pygmy-${count}`)));
+for (const layout of [f2Pygmy17, f2Pygmy16]) {
+  check(pitches(layout, 'top') === '41,53,55,56,60,63,65,67,68', 'F2 Low Pygmy has an F2 ding and eight ring notes');
+  check(['Fm', 'Ab', 'Cm', 'Db'].every(s => symbols(layout).has(s)), 'Both F2 Low Pygmy tunings contain Fm, Ab, Cm and Db');
+  check(bodyDiameter(layout) === 2 * 262.6 && !arrangementInfo(layout).includes('Published'), 'F2 Low Pygmy uses the Nordlys body without claiming to be a published Ayasa model');
+  assert.deepEqual(restoreCurrent(layout), layout); assertions++;
+}
+check(pitches(f2Pygmy17, 'bottom') === '48,51,58,61,72,73,75,77', 'F2 Low Pygmy 17 has the common maker underside');
+// Seen from above by the player, +x is the right-hand side.
+const bottomSides = layout => layout.fields.filter(f => f.side === 'bottom' && Math.abs(f.x) > 0.01).map(f => `${nameOf(f.midi, true)} ${f.x > 0 ? 'right' : 'left'}`).join(', ');
+check(bottomSides(f2Pygmy17) === 'C3 right, E♭3 left, B♭3 right, D♭4 left, C5 right, D♭5 left, E♭5 right, F5 left', 'The F2 Low Pygmy 17 underside matches a real instrument left to right');
+check(bottomSides(f2Pygmy16) === 'C3 right, E♭3 left, C5 right, D♭5 left, E♭5 right, F5 left', 'The F2 Low Pygmy 16 underside has the same sides');
+check(pitches(f2Pygmy16, 'bottom') === '48,51,72,73,75,77,79', 'F2 Low Pygmy 16 has the Mudra underside');
+check(['Bbm', 'Eb'].every(s => symbols(f2Pygmy17).has(s) && !symbols(f2Pygmy16).has(s)), 'Bbm and Eb need the B flat that only the 17-note tuning has');
 const growing = clone(original);
 for (const side of ['bottom', 'top']) {
   const added = automaticField(growing, { id: `auto-${side}`, midi: 63, side });
@@ -307,4 +332,68 @@ for (const preset of PRESETS) {
 const duplicateChord = { plainSymbol: 'Dm', root: 2, pcs: [2, 5, 9] };
 const equalFields = [{ id: 'd-top', midi: 62 }, { id: 'd-bottom', midi: 62 }, { id: 'f', midi: 65 }, { id: 'a', midi: 69 }, { id: 'blank', midi: null }, { id: 'g', midi: 67 }];
 assert.deepEqual(chordArpeggio(duplicateChord, equalFields).notes.map(f => f.id), ['d-top', 'd-bottom', 'f', 'a']); assertions++;
+// Compact chords, spelling, and progressions.
+const presetFields = id => createLayout(PRESETS.find(p => p.id === id)).fields;
+const pygmy17 = presetFields('f2-low-pygmy-17'), pygmy16 = presetFields('f2-low-pygmy-16'), aegean18 = presetFields('ayasa-d-aegean-18');
+const midisOf = fields => fields.map(f => f.midi);
+const chordOf = (fields, symbol) => findChords(fields).find(c => c.plainSymbol === symbol);
+for (const preset of PRESETS) {
+  const fields = createLayout(preset).fields;
+  for (const chord of findChords(fields).filter(c => c.type.iv.length <= 4)) {
+    const shape = compactVoicing(chord, fields);
+    assert.deepEqual(new Set(shape.map(f => f.midi % 12)), new Set(chord.pcs)); assertions++;
+    check(shape.length === chord.pcs.length && shape.every((f, i) => fields.includes(f) && (!i || f.midi > shape[i - 1].midi)),
+      'A compact chord is one playable field per chord tone, low to high');
+  }
+}
+assert.deepEqual(midisOf(compactVoicing(chordOf(pygmy17, 'Fm'), pygmy17)), [53, 56, 60]); assertions++;
+assert.deepEqual(midisOf(compactVoicing(chordOf(pygmy17, 'Fm7'), pygmy17)), [53, 56, 60, 63]); assertions++;
+assert.deepEqual(compactVoicing(duplicateChord, equalFields).map(f => f.id), ['d-top', 'f', 'a']); assertions++;
+
+check(usesFlats(midisOf(pygmy17)) && usesFlats(midisOf(pygmy16)) && !usesFlats(midisOf(aegean18)), 'F minor reads in flats and D Aegean in sharps');
+check(!usesFlats(midisOf(pygmy17).map(m => m + 1)), 'F minor raised to F♯ minor switches to sharps');
+check(!usesFlats([null, null]), 'An instrument without pitches has a defined spelling');
+check(chordName(chordOf(pygmy17, 'Ab'), true) === 'A♭' && chordName(chordOf(aegean18, 'Gbm'), false) === 'F♯m'
+  && chordName(chordOf(pygmy17, 'Gm7b5'), true) === 'Gm7♭5', 'Chord names follow the instrument’s spelling');
+
+const namesOf = (fields, chords) => chords.map(c => chordName(c, usesFlats(midisOf(fields)))).join(' ');
+for (const preset of PRESETS) {
+  const fields = createLayout(preset).fields;
+  for (const mood of Object.keys(MOODS)) for (const length of [2, 3, 4]) {
+    const ideas = findProgressions(fields, { mood, length });
+    check(ideas.length > 0, `${preset.id} has a ${mood} loop of ${length} chords`);
+    check(ideas.every(({ chords }) => chords.length === length && chords.every((c, i) => c.id !== chords[(i + 1) % length].id)),
+      'A loop never repeats a chord back to back, including at its restart');
+    check(ideas.every(({ chords, home }) => chords[0].id === home.id && home.quality === MOODS[mood].home), 'Without other wishes a loop starts at a home that suits its mood');
+    const shapes = voiceSequence(ideas[0].chords, fields);
+    check(shapes.every((shape, i) => shape.length === ideas[0].chords[i].pcs.length && shape.every(f => fields.includes(f))), 'Every loop chord maps to physical fields');
+  }
+}
+const wish = { mood: 'hopeful', length: 4 };
+const [zombie] = findProgressions(pygmy17, wish);
+check(namesOf(pygmy17, zombie.chords) === 'Fm D♭ A♭ E♭' && familiarSong(zombie.chords, zombie.home).includes('Zombie'), 'The best hopeful F2 Pygmy loop is the well-known minor one');
+check(describeProgression(zombie.chords, zombie.home, c => chordName(c, true))
+  === 'Fm is home. D♭ warms it, A♭ opens it up, E♭ lifts it, then back to Fm.', 'A loop is explained in one plain sentence');
+check(!findProgressions(pygmy16, wish).some(({ chords }) => chords.some(c => ['Bbm', 'Eb'].includes(c.plainSymbol))), 'The 16-note Pygmy without B♭ is offered no B♭m or E♭');
+check(namesOf(pygmy17, [findHome(chordPalette(pygmy17), pygmy17, 'bright')]) === 'A♭', 'Bright moods rest on the relative major');
+
+const mixed = findProgressions(pygmy17, { ...wish, qualities: ['major', 'minor', '', 'open'] });
+check(mixed.length > 0 && mixed.every(({ chords }) => chords[0].quality === 'major' && chords[1].quality === 'minor' && chords[3].quality === 'open'), 'Minor, major, and open wishes hold for their own chord');
+assert.deepEqual(findProgressions(pygmy16.filter(f => [5, 8, 0].includes(f.midi % 12)), { ...wish, qualities: ['major', '', '', ''] }), []); assertions++;
+assert.deepEqual(findProgressions([], wish), []); assertions++;
+assert.deepEqual(findProgressions(pygmy17.slice(0, 1), wish), []); assertions++;
+
+const rich = chordPalette(pygmy17, 4);
+check(rich.every(c => c.pcs.length <= 4) && rich.find(c => c.id === '5:m').plainSymbol === 'Fm7' && rich.find(c => c.id === '3:').plainSymbol === 'Eb7', 'Four-note loops enrich the same chords and never exceed four notes');
+assert.deepEqual(chordPalette(pygmy16, 4).find(c => c.plainSymbol === 'Cm').pcs.length, 3); assertions++;
+
+const ideas = findProgressions(pygmy17, wish), offered = [];
+for (let i = 0; i < 20; i++) offered.push(signatureOf(pickProgression(ideas, offered, () => 0.999).chords));
+check(new Set(offered).size === 20, 'New ideas do not repeat while fresh ones remain');
+check(pickProgression(ideas.slice(0, 1), [signatureOf(ideas[0].chords)]) === ideas[0] && pickProgression([], []) === null, 'The only loop can return; no loops gives no idea');
+
+const swaps = replacementsFor(zombie.chords, 2, pygmy17, wish);
+check(swaps.every(c => !['Ab', 'Db', 'Eb'].includes(c.plainSymbol)) && swaps[0].quality !== 'open', 'Replacements skip the current chord and its neighbours and lead with minor or major');
+check(replacementsFor(zombie.chords, 2, pygmy17, wish, 'minor').every(c => c.quality === 'minor'), 'Replacements honour a minor request');
+
 console.log(`Elaia model: ${assertions} assertions passed across ${PRESETS.length} presets, custom layouts, concert pitch, transpose, sharing, placement, and malformed inputs.`);

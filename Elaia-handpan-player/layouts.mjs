@@ -360,3 +360,63 @@ export const PUBLISHED_LAYOUTS = {
     ],
   },
 };
+
+// F2 Low Pygmy tunings, which Ayasa does not publish as models. The 17-note
+// inventory is shared by Yishama, HandpanWorld and SubtleSounds; the 16-note one
+// is Mudra's. Every field borrows a measured Ayasa field of the same pitch, or
+// one semitone away for F2, D#3, A#3 and C#4, on the F#2 Nordlys body.
+// Row: [pitch, shell, degrees from the player towards +x, source model, source pitch].
+const F2_PYGMY_TOP = [
+  ['F2', 'top', 0, 'fis2-nordlys-16', 'F#2'],
+  ['F3', 'top', 16, 'c-ashakiran-17', 'F3'],
+  ['G3', 'top', -38, 'c-ashakiran-17', 'G3'],
+  ['G#3', 'top', 67, 'fis2-nordlys-16', 'G#3'],
+  ['C4', 'top', -86, 'fis2-nordlys-16', 'C4'],
+  ['D#4', 'top', 114, 'b2-aavartan-17', 'D#4'],
+  ['F4', 'top', -129, 'fis2-nordlys-16', 'F4'],
+  ['G4', 'top', 155, 'c-ashakiran-17', 'G4'],
+  ['G#4', 'top', -167, 'fis2-nordlys-16', 'G#4'],
+];
+// Bottom fields sit where a player looking down through the shell finds them:
+// B♭3 on the right and D♭4 on the left, as on a real F2 Low Pygmy.
+const F2_PYGMY_LOW = [
+  ['C3', 'bottom', 40, 'd-kurd-19', 'C3'],
+  ['D#3', 'bottom', -40, 'c-ashakiran-17', 'E3'],
+];
+
+function composeField([note, side, degrees, model, pitch]) {
+  const source = PUBLISHED_LAYOUTS[model].fields.find(f => f[0] === pitch && f[1] === side);
+  const [, , x, z, size, angle, aspect] = source;
+  const radius = Math.hypot(x, z), turn = degrees * Math.PI / 180;
+  const next = [Math.sin(turn) * radius, Math.cos(turn) * radius];
+  return [note, side, ...next, size, angle - Math.atan2(z, x) + Math.atan2(next[1], next[0]), aspect, [model, pitch, side]];
+}
+
+// Rows match PUBLISHED_LAYOUTS, plus the measured field each one borrows.
+export const COMPOSED_LAYOUTS = {
+  'f2-low-pygmy-17': {
+    name: 'F2 Low Pygmy 17', body: 'fis2-nordlys-16',
+    note: 'F2 / (C E♭) F G A♭ (B♭) C (D♭) E♭ F G A♭ (C D♭ E♭ F) · Common maker tuning on measured Ayasa fields.',
+    fields: [
+      ...F2_PYGMY_TOP, ...F2_PYGMY_LOW,
+      ['A#3', 'bottom', 93, 'b3-pygmy-20', 'A3'],
+      ['C#4', 'bottom', -86, 'e-amara-20', 'C4'],
+      ['C5', 'bottom', 128, 'c-ashakiran-17', 'C5'],
+      ['C#5', 'bottom', -118, 'fis2-nordlys-16', 'C#5'],
+      ['D#5', 'bottom', 156, 'b2-aavartan-17', 'D#5'],
+      ['F5', 'bottom', -148, 'fis2-nordlys-16', 'F5'],
+    ].map(composeField),
+  },
+  'f2-low-pygmy-16': {
+    name: 'F2 Low Pygmy 16', body: 'fis2-nordlys-16',
+    note: 'F2 / (C E♭) F G A♭ C E♭ F G A♭ (C D♭ E♭ F G) · Mudra tuning, without B♭, on measured Ayasa fields.',
+    fields: [
+      ...F2_PYGMY_TOP, ...F2_PYGMY_LOW,
+      ['C5', 'bottom', 96, 'c-ashakiran-17', 'C5'],
+      ['C#5', 'bottom', -96, 'fis2-nordlys-16', 'C#5'],
+      ['D#5', 'bottom', 132, 'b2-aavartan-17', 'D#5'],
+      ['F5', 'bottom', -132, 'fis2-nordlys-16', 'F5'],
+      ['G5', 'bottom', 180, 'd-ashakiran-19', 'G5'],
+    ].map(composeField),
+  },
+};

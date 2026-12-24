@@ -46,14 +46,30 @@ included in the published site; other instruments retain their existing tuning.
 - Choose one of 15 Ayasa instruments with measured field positions,
   varied sizes, convex/concave caps, and 13–22 notes across both shells.
   D Aegean 18 is the default. The earlier generated presets are removed.
-- Each chord has one button. It arpeggiates every matching physical field
-  across both shells and all octaves, in ascending order, at 180 ms per note.
-  Equal-pitch fields on different shells both play. The complete sequence
-  appears below; manual playing, damping, or another sequence cancels it.
+- F2 Low Pygmy 17 and 16 are also in the library. Ayasa publishes no F2 Pygmy
+  model: these use the makers' common tunings on measured Ayasa fields.
+- Each chord has one button. 3 notes (the default) and 4 notes list chords of
+  that size, each played as one compact shape: one field per chord tone, on the
+  top shell and from the root where possible. All arpeggiates every matching
+  field across both shells and all octaves, including equal pitches on both
+  shells. Notes ascend at 180 ms each and their fields stay marked on the
+  instrument; bottom fields show through the top. Manual playing during the
+  arpeggio, damping, or another sequence cancels it.
+- Progressions builds chord loops the instrument can play. A feeling, the
+  number of chords, and 3 or 4 notes in each give a first idea; New idea offers
+  another and the arrow brings back the last one. Under each chord, Minor,
+  Major, or Open (suspended) fixes its kind. Tapping a chord plays it and
+  suggests replacements. Play loop repeats the chords at three speeds and marks
+  each one on the instrument while you play over it. The last loop is
+  remembered on the device.
+- Note and chord names use flats in flat keys (F minor, D minor) and sharps
+  elsewhere.
 - Played fields glow warm yellow where visible, while their hidden portions
   produce a soft blue pulse through the nearer steel. Both appear together
   for partly visible notes, including when the field's own curved shell hides
   part of it. The glow follows rotation and zoom; damping clears both colors.
+- The nine most common chords of the chosen size are listed first; Show all
+  lists the rest.
 - Listen → Top notes, Bottom notes, or All notes plays every chosen field
   from lowest to highest, one note every 600 ms. Stop, tapping the active
   demo again, manual playing, or entering Customize ends the sequence.
@@ -82,7 +98,7 @@ dimensions, and rotation. There is no size slider. New and retuned fields use
 the supplied Elaia dimensions; notes above E5 are circular pure tones. The desktop inspector scrolls
 independently; on phones a single editor sheet sits below the instrument.
 The header's + button opens Add notes; undo, redo, and Save remain in that header.
-In Play, the phone note palette follows the viewed shell; Chords has its own tab.
+In Play, the phone note palette follows the viewed shell; Chords and Progressions have their own tabs.
 Drag any field directly in Layout; no tool change is needed. Right or middle
 mouse dragging always orbits the camera. Add notes stays open after every
 addition. Follow scale suggests missing published notes first, then continues
@@ -132,6 +148,8 @@ The current instrument is remembered locally. Named instruments are stored in
 the browser on the current device. Save & get link immediately opens a
 recreation URL for that named version. Saved collection entries also have a
 Share button. Export/import uses validated JSON.
+
+`?preset=<id>` opens a library instrument, for example `?preset=f2-low-pygmy-17`.
 
 Share links encode the entire layout in the URL fragment: pitches, shell
 membership, XY positions, size, aspect ratio, rotation, cap shape, source
@@ -185,6 +203,14 @@ retaining their original recording references. New and retuned fields use
 procedural ellipses/circles with the specified dimple axes. The arbitrary
 6% reduction in field size has been removed.
 
+`COMPOSED_LAYOUTS` holds F2 Low Pygmy 17 (the inventory shared by Yishama,
+HandpanWorld and SubtleSounds) and 16 (Mudra). Their body and ding come from
+F♯2 Nordlys 16; each other field borrows a measured Ayasa field of the same
+pitch, or one a semitone away for D♯3, A♯3 and C♯4. Angular positions are
+Elaia's own, not a manufacturer's; the left and right sides of the bottom shell
+follow a real F2 Low Pygmy. The F2 ding plays the F♯2 recording one
+semitone down, because no F2 recording is published.
+
 Unedited obsolete factory sessions reopen as the corrected Ayasa preset.
 Custom layouts, renamed instruments, saved collection entries and shared links
 keep their documents. Factory refresh does not overwrite a changed field or
@@ -230,6 +256,12 @@ and the physical model are self-contained.
   AudioWorklet supplies tuned modal synthesis, shell/cavity percussion,
   sympathetic resonance, stereo placement and convolution reverb.
 - `playback.mjs`: all-register chord arpeggios and ordered shell demo sequences.
+- `voicings.mjs`: compact three- and four-note shapes, and smooth movement
+  between consecutive chords.
+- `progressions.mjs`: scores every playable loop by its distance from a home
+  chord, the steps between chords, and the mood; replacements and descriptions.
+- `progression-panel.js`: the Progressions tab, its loop, and stored choices.
+- `spelling.mjs`: sharp or flat names from the instrument's key.
 - `tonefields.mjs`: the Elaia dimension table, pitch restrictions, provisional
   Ayasa measurements for C3/G♯5, and rim-aligned field orientations.
 - `arrangement.mjs`: scale-following additions, default slots, symmetric
@@ -256,6 +288,7 @@ node tests/elaia-samples-browser.test.cjs http://127.0.0.1:8080
 node tests/elaia-arrangement-browser.test.cjs http://127.0.0.1:8080
 node tests/elaia-visibility-browser.test.cjs http://127.0.0.1:8080
 node tests/elaia-specs-browser.test.cjs http://127.0.0.1:8080
+node tests/elaia-progressions-browser.test.cjs http://127.0.0.1:8080
 ```
 
 The browser test requires Playwright. Set `PW` to an installed Playwright

@@ -1,5 +1,5 @@
 import { noteName, midiToFreq } from '../src/model/notes.js';
-import { PUBLISHED_LAYOUTS } from './layouts.mjs';
+import { PUBLISHED_LAYOUTS, COMPOSED_LAYOUTS } from './layouts.mjs';
 import { geometryReference, fieldGeometry, fieldShape, portRadius } from './geometry.mjs';
 import { allowedNote, sizeForNote, rimAngle, MIDI_MIN, MIDI_MAX } from './tonefields.mjs';
 
@@ -7,19 +7,23 @@ export const MAX_FIELDS = 48;
 export { MIDI_MIN, MIDI_MAX };
 export const PRESETS = [
   ...Object.entries(PUBLISHED_LAYOUTS).sort(([a], [b]) =>
-    Number(b === 'd-aegean-18') - Number(a === 'd-aegean-18')).map(([key, profile]) => {
-    const ordered = ['top', 'bottom'].flatMap(side => profile.fields.filter(f => f[1] === side)
-      .sort((a, b) => midiOf(a[0]) - midiOf(b[0])));
-    const root = midiOf(ordered[0][0]);
-    return {
-      id: key === 'fis-low-pygmy-21' ? key : `ayasa-${key}`, profile: key,
-      title: profile.name.replace('#', '♯'), name: `${profile.name} · Ayasa`,
-      family: 'Ayasa', root, bottomFrom: ordered.filter(f => f[1] === 'top').length,
-      iv: ordered.map(f => midiOf(f[0]) - root), flatNames: false,
-      note: 'Ayasa · Measured positions, contours, sizes and convex/concave fields.',
-    };
-  }),
+    Number(b === 'd-aegean-18') - Number(a === 'd-aegean-18')).map(([key, profile]) =>
+    presetFrom(key, profile, { id: key === 'fis-low-pygmy-21' ? key : `ayasa-${key}`, family: 'Ayasa',
+      note: 'Ayasa · Measured positions, contours, sizes and convex/concave fields.' })),
+  ...Object.entries(COMPOSED_LAYOUTS).map(([key, profile]) =>
+    presetFrom(key, profile, { id: key, family: 'Common tuning', note: profile.note })),
 ];
+
+function presetFrom(key, profile, { id, family, note }) {
+  const ordered = ['top', 'bottom'].flatMap(side => profile.fields.filter(f => f[1] === side)
+    .sort((a, b) => midiOf(a[0]) - midiOf(b[0])));
+  const root = midiOf(ordered[0][0]);
+  return {
+    id, profile: key, title: profile.name.replace('#', '♯'), name: `${profile.name} · ${family}`,
+    family, root, bottomFrom: ordered.filter(f => f[1] === 'top').length,
+    iv: ordered.map(f => midiOf(f[0]) - root), flatNames: false, note,
+  };
+}
 
 function midiOf(note) {
   const [, letter, accidental, octave] = /^([A-G])([#b]?)(-?\d+)$/.exec(note);
@@ -28,7 +32,7 @@ function midiOf(note) {
 }
 
 export const clone = value => JSON.parse(JSON.stringify(value));
-export const nameOf = midi => midi === null ? 'Unassigned' : noteName(midi, false).replace('#', '♯');
+export const nameOf = (midi, flats = false) => midi === null ? 'Unassigned' : noteName(midi, flats).replace('#', '♯').replace('b', '♭');
 export const frequencyOf = (midi, a4) => midiToFreq(midi, a4);
 
 export function titleFor(layout) {
@@ -47,11 +51,11 @@ export function createLayout(preset = PRESETS[0]) {
     side: i >= (preset.bottomFrom ?? Infinity) ? 'bottom' : 'top',
     x: 0, z: 0, size: i === 0 ? 0.26 : 0.16, angle: 0, aspect: 0.82,
   }));
-  const profile = PUBLISHED_LAYOUTS[preset.profile];
-  if (!profile) throw new Error('Choose a published Ayasa instrument.');
+  const profile = PUBLISHED_LAYOUTS[preset.profile] || COMPOSED_LAYOUTS[preset.profile];
+  if (!profile) throw new Error('Choose an instrument from the library.');
   fields.forEach(f => {
     const row = profile.fields.find(row => row[1] === f.side && midiOf(row[0]) === f.midi);
-    const geometry = geometryReference(preset.profile, row[0], f.side);
+    const geometry = geometryReference(...(row[7] || [preset.profile, row[0], f.side]));
     Object.assign(f, { x: row[2], z: row[3], size: row[4], angle: row[5], aspect: row[6], geometry });
     f.shape = fieldShape(f);
     if (f.midi > 76) Object.assign(f, sizeForNote({ arrangement: preset.profile }, f), { geometry, angle: row[5] });
@@ -235,9 +239,14 @@ export function automaticField(layout, { id, midi, side }) {
   return best?.field || null;
 }
 
+export function familyOf(layout) {
+  return PRESETS.find(p => p.id === layout.preset)?.family || 'Ayasa';
+}
+
 export function arrangementInfo(layout) {
   if (layout.custom) return 'Custom layout';
   if (Object.hasOwn(PUBLISHED_LAYOUTS, layout.arrangement)) return 'Ayasa · Published layout';
+  if (Object.hasOwn(COMPOSED_LAYOUTS, layout.arrangement)) return 'Common tuning · Ayasa fields';
   return 'Digital alternating layout';
 }
 

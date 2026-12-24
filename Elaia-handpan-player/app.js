@@ -2,18 +2,23 @@ import { HandpanRenderer } from './renderer.js';
 import { ElaiaAudio } from './audio.js';
 import { findChords } from '../src/theory/chords.js';
 import { chordArpeggio, demoFields } from './playback.mjs';
+import { compactVoicing } from './voicings.mjs';
+import { chordName, chordFullName, usesFlats } from './spelling.mjs';
+import { ProgressionPanel } from './progression-panel.js';
 import { addToneField, removeToneField, nextNote, scalePitches, placementStatus, originalLayout, setPlayingPosition, canAutoArrange } from './arrangement.mjs';
 import {
   PRESETS, MAX_FIELDS, MIDI_MIN, MIDI_MAX, KEYS, clone, createLayout,
   validateLayout, transposeLayout, nextTranspose, fits, footprint, nameOf, frequencyOf, titleFor,
   encodeLayout, decodeLayout, loadStorage,
-  arrangementInfo,
+  arrangementInfo, familyOf,
   restoreCurrent,
 } from './model.mjs';
 import { fieldShape, fieldGeometry, bodyDiameter } from './geometry.mjs';
 import { allowedNote, stepNote, sizeForNote, dragAngle, noteDimensions } from './tonefields.mjs';
 
-const CURRENT_KEY = 'elaia.current.v1', LIBRARY_KEY = 'elaia.library.v1';
+const CHORD_PREVIEW = 9;
+const CURRENT_KEY = 'elaia.current.v1', LIBRARY_KEY = 'elaia.library.v1', CHORD_SIZE_KEY = 'elaia.chord-size.v1';
+const CHORD_SIZES = ['3', '4', 'all'];
 const $ = id => document.getElementById(id);
 const make = (tag, className, text) => {
   const el = document.createElement(tag);
@@ -34,10 +39,12 @@ class Elaia {
     this.keyboard = false; this.history = []; this.future = []; this.pointers = new Map();
     this.playTimers = new Set(); this.playGeneration = 0; this.noteTimers = new Map(); this.demo = null;
     this.fieldLabels = new Map();
-    this.showBottom = false;
+    this.showBottom = false; this.showAllChords = false; this.chordSize = '3'; this.focusNotes = null;
     this.library = []; this.storageAvailable = true;
     this.layout = createLayout();
     this.restore();
+    this.flats = usesFlats(this.layout.fields.map(f => f.midi));
+    this.progressions = new ProgressionPanel(this);
     try {
       this.renderer = new HandpanRenderer($('instrument'));
     } catch {
@@ -69,6 +76,8 @@ class Elaia {
         try { this.layout = restoreCurrent(current); }
         catch { this.restoreError = 'Your last layout could not be restored. Starting with Ayasa D Aegean 18.'; }
       }
+      const size = loadStorage(localStorage, CHORD_SIZE_KEY, '3');
+      if (CHORD_SIZES.includes(size)) this.chordSize = size;
       const saved = loadStorage(localStorage, LIBRARY_KEY, []);
       if (Array.isArray(saved)) {
         this.library = saved.slice(0, 100).flatMap(entry => {
@@ -79,6 +88,8 @@ class Elaia {
         });
       }
     } catch { this.storageAvailable = false; }
+    const linked = PRESETS.find(p => p.id === new URLSearchParams(location.search).get('preset'));
+    if (linked) this.layout = createLayout(linked);
     const code = new URLSearchParams(location.hash.slice(1)).get('layout');
     if (code) {
       try { this.layout = decodeLayout(code); }
@@ -96,7 +107,8 @@ class Elaia {
 
   persist() {
     this.writeStorage(CURRENT_KEY, this.layout);
-    if (location.hash.startsWith('#layout=')) history.replaceState(null, '', location.pathname + location.search);
+    // An edited instrument is no longer the linked one.
+    if (location.hash.startsWith('#layout=') || location.search) history.replaceState(null, '', location.pathname);
   }
 
   toast(message) {
@@ -116,7 +128,7 @@ class Elaia {
         octave = current; group = make('optgroup');
         group.label = `Octave ${octave}`; select.append(group);
       }
-      group.append(new Option(nameOf(midi), midi));
+      group.append(new Option(this.note(midi), midi));
     }
     select.value = selected;
   }
@@ -131,6 +143,9 @@ class Elaia {
     this.renderer.resize(rect.width, rect.height, frame);
     this.fieldLabels.forEach(entry => { entry.width = 0; });
   }
+
+  /** Note name in the instrument's own key: A♭ in F minor, G♯ in F♯ minor. */
+  note(midi) { return nameOf(midi, this.flats); }
 
   get editing() { return this.advanced && this.editorTab === 'layout'; }
 
@@ -155,6 +170,8 @@ class Elaia {
 
   rebuild({ geometry = true, audio = true } = {}) {
     if (!this.layout.fields.some(f => f.id === this.selected)) this.selected = null;
+    const flats = usesFlats(this.layout.fields.map(f => f.midi));
+    if (flats !== this.flats) { this.flats = flats; this.fillNoteSelect($('add-note'), $('add-side').value); }
     if (audio) this.audio.build(this.layout);
     else this.audio.setPans(this.layout);
     if (this.renderer) {
@@ -163,13 +180,13 @@ class Elaia {
       if (geometry) this.renderer.build(this.layout);
       this.renderer.dirty = true;
     }
-    this.renderNotes(); this.renderChords(); this.renderDemo(); this.renderInfo(); this.renderInspector(); this.renderAdd(); this.renderHistory();
+    this.renderNotes(); this.renderChords(); this.progressions.sync(); this.renderDemo(); this.renderInfo(); this.renderInspector(); this.renderAdd(); this.renderHistory();
   }
 
   renderInfo() {
     const delta = this.layout.transpose;
     $('scale-title').textContent = titleFor(this.layout);
-    $('scale-subtitle').textContent = `${this.layout.custom ? 'Custom instrument' : 'Ayasa'} · ${this.layout.fields.length} notes · ${this.layout.a4} Hz`;
+    $('scale-subtitle').textContent = `${this.layout.custom ? 'Custom instrument' : familyOf(this.layout)} · ${this.layout.fields.length} notes · ${this.layout.a4} Hz`;
     $('notes-total').textContent = this.layout.fields.length;
     $('custom-badge').hidden = !this.layout.custom;
     $('transpose-value').textContent = delta === 0 ? 'Transpose' : `${delta > 0 ? '+' : ''}${delta} st`;
@@ -208,7 +225,7 @@ class Elaia {
         button.title = fieldShape(f, this.layout) === 'dome' ? 'Convex tone field' : 'Concave tone field';
         const ding = side === 'top' && Math.hypot(f.x, f.z) < 0.1;
         if (ding) { button.classList.add('ding'); button.title = 'Ding · ' + button.title; }
-        const note = nameOf(f.midi);
+        const note = this.note(f.midi);
         if (f.midi === null) { button.textContent = '—'; button.classList.add('unassigned'); button.title = 'Assign a note in Customize'; }
         else button.append(document.createTextNode(note.slice(0, -1)), make('sub', '', note.slice(-1)));
         button.setAttribute('aria-label', `${f.midi === null ? 'Assign a note to' : this.editing ? 'Edit' : 'Play'} ${note}, ${side} shell${ding ? ', ding' : ''}`);
@@ -238,20 +255,28 @@ class Elaia {
   }
 
   renderChords() {
-    const notes = this.layout.fields.filter(f => f.midi !== null).map(f => ({ midi: f.midi, name: nameOf(f.midi), id: f.id }));
-    this.chords = findChords(notes, { minNotes: 3, maxResults: 9, tonicPc: notes[0]?.midi % 12 });
+    const notes = this.layout.fields.filter(f => f.midi !== null).map(({ midi, id, side }) => ({ midi, id, side }));
+    const every = this.chordSize === 'all';
+    const all = findChords(notes, { minNotes: 3, tonicPc: notes[0]?.midi % 12 })
+      .filter(chord => every || chord.type.iv.length === +this.chordSize);
+    markActive('[data-chord-size]', 'chordSize', this.chordSize);
+    this.chords = this.showAllChords ? all : all.slice(0, CHORD_PREVIEW);
+    $('chords-toggle').hidden = all.length <= CHORD_PREVIEW;
+    $('chords-toggle').textContent = this.showAllChords ? 'Show fewer' : `Show all ${all.length} chords`;
+    $('chords-toggle').setAttribute('aria-expanded', String(this.showAllChords));
     $('chords').replaceChildren();
     this.chords.forEach(chord => {
-      const arpeggio = chordArpeggio(chord, notes);
-      chord.notes = arpeggio.notes;
-      const button = make('button', 'chord-chip', chord.plainSymbol.replaceAll('b', '♭').replaceAll('#', '♯'));
+      chord.notes = every ? chordArpeggio(chord, notes).notes : compactVoicing(chord, notes);
+      const names = chord.notes.map(n => this.note(n.midi));
+      const button = make('button', 'chord-chip', chordName(chord, this.flats));
       button.dataset.chord = chord.plainSymbol;
-      button.title = `${chord.plainSymbol} · ${arpeggio.notes.map(n => nameOf(n.midi)).join(' · ')}`;
-      button.setAttribute('aria-label', `Arpeggiate ${chord.fullName}: ${arpeggio.notes.map(n => nameOf(n.midi)).join(', ')}`);
-      button.onclick = () => this.strum(arpeggio, button);
+      button.title = `${chordFullName(chord, this.flats)} · ${names.join(' · ')}`;
+      button.setAttribute('aria-label', `Arpeggiate ${chordFullName(chord, this.flats)}: ${names.join(', ')}`);
+      button.onclick = () => this.strum(chord, button);
       $('chords').append(button);
     });
-    $('chord-detail').textContent = 'Choose a chord to hear every matching note, low to high.';
+    $('chord-detail').textContent = every ? 'Choose a chord to hear every matching note, low to high.'
+      : `Choose a chord to hear its ${this.chordSize} notes and see where they are.`;
     if (!this.chords.length) $('chords').append(make('p', 'editor-hint', 'Add a few more notes to discover harmonies.'));
   }
 
@@ -264,7 +289,7 @@ class Elaia {
     $('demo-stop').hidden = !this.demo;
     $('demo-status').textContent = !this.demo ? 'Low to high'
       : this.demo.loading ? 'Loading recordings…'
-      : `${nameOf(this.demo.field.midi)} · ${this.demo.index + 1}/${this.demo.total}`;
+      : `${this.note(this.demo.field.midi)} · ${this.demo.index + 1}/${this.demo.total}`;
   }
 
   async boot() {
@@ -284,7 +309,8 @@ class Elaia {
   async play(id, velocity = 0.64, position = 0.14, { automatic = false } = {}) {
     const field = this.layout.fields.find(f => f.id === id);
     if (!field || field.midi === null) return;
-    if (!automatic && (this.demo || this.playTimers.size)) this.damp();
+    // A looping progression keeps going, so you can play a melody over it.
+    if (!automatic && !this.progressions.looping && (this.demo || this.playTimers.size)) this.damp();
     const generation = this.playGeneration;
     if (!await this.boot() || generation !== this.playGeneration || !this.layout.fields.some(f => f.id === id)) return;
     await this.audio.prepare(id);
@@ -303,7 +329,13 @@ class Elaia {
     this.playGeneration++;
     this.playTimers.forEach(timer => clearTimeout(timer)); this.playTimers.clear();
     document.querySelectorAll('.chord-chip.sounding').forEach(b => b.classList.remove('sounding'));
-    this.demo = null; this.renderDemo();
+    this.demo = null; this.renderDemo(); this.focus(null); this.progressions.stopped();
+  }
+
+  /** Mark these fields on the instrument, whichever shell faces the player. */
+  focus(ids) {
+    this.focusNotes = ids && new Set(ids);
+    if (this.renderer) this.renderer.dirty = true;
   }
 
   schedule(callback, delay, generation = this.playGeneration) {
@@ -315,18 +347,26 @@ class Elaia {
   }
 
   async strum(chord, button) {
-    if (this.demo) this.audio.damp();
+    const generation = await this.playNotes(chord.notes);
+    if (generation === null) return;
+    button.classList.add('sounding');
+    $('chord-detail').textContent = `${chordFullName(chord, this.flats)} · ${chord.notes.map(n => this.note(n.midi)).join(' · ')}`;
+    this.schedule(() => button.classList.remove('sounding'), chord.notes.length * 180 + 500, generation);
+  }
+
+  /** Arpeggiate notes low to high and mark them; null when something else took over. */
+  async playNotes(notes) {
+    if (this.demo || this.progressions.looping) this.audio.damp();
     this.cancelStrum();
     const generation = this.playGeneration;
-    if (!await this.boot() || generation !== this.playGeneration) return;
-    await Promise.all(chord.notes.map(note => this.audio.prepare(note.id)));
-    if (generation !== this.playGeneration) return;
-    button.classList.add('sounding');
-    $('chord-detail').textContent = `${chord.symbol.replaceAll('b', '♭').replaceAll('#', '♯')} · ${chord.notes.map(n => nameOf(n.midi)).join(' · ')}`;
-    chord.notes.forEach((note, i) => {
+    if (!await this.boot() || generation !== this.playGeneration) return null;
+    await Promise.all(notes.map(note => this.audio.prepare(note.id)));
+    if (generation !== this.playGeneration) return null;
+    this.focus(notes.map(note => note.id));
+    notes.forEach((note, i) => {
       this.schedule(() => this.play(note.id, 0.5, 0.14, { automatic: true }), i * 180, generation);
     });
-    this.schedule(() => button.classList.remove('sounding'), chord.notes.length * 180 + 500, generation);
+    return generation;
   }
 
   async playDemo(side) {
@@ -364,6 +404,7 @@ class Elaia {
 
   setAdvanced(value) {
     if (this.demo || this.playTimers.size) this.damp();
+    this.focus(null);
     this.advanced = value;
     document.body.classList.toggle('advanced', value);
     $('advanced-btn').setAttribute('aria-pressed', String(value));
@@ -399,15 +440,17 @@ class Elaia {
 
   setPlayTab(tab, updateView = true) {
     if (tab === 'notes') tab = this.noteSide || 'top';
-    if (tab !== 'chords') this.noteSide = tab;
+    const shell = tab === 'top' || tab === 'bottom';
+    if (shell) this.noteSide = tab;
+    if ((tab === 'progressions') !== (this.playTab === 'progressions')) this.damp();
     this.playTab = tab;
     document.body.dataset.playTab = tab;
     document.querySelectorAll('[data-play-tab]').forEach(button => {
-      const active = button.dataset.playTab === tab || (button.dataset.playTab === 'notes' && tab !== 'chords');
+      const active = button.dataset.playTab === tab || (button.dataset.playTab === 'notes' && shell);
       button.classList.toggle('active', active);
       button.setAttribute('aria-selected', String(active)); button.tabIndex = active ? 0 : -1;
     });
-    if (updateView && tab !== 'chords') this.setView(tab);
+    if (updateView && shell) this.setView(tab);
   }
 
   setTool(tool) {
@@ -443,7 +486,10 @@ class Elaia {
   setView(view) {
     this.renderer?.setView(view);
     markActive('[data-view]', 'view', view);
-    if (view !== 'free') this.setPlayTab(view, false);
+    if (view !== 'free') {
+      if (this.playTab === 'progressions') this.noteSide = view;
+      else this.setPlayTab(view, false);
+    }
     if (this.tool === 'add' && view !== 'free' && $('add-side').value !== view) {
       $('add-side').value = view; this.fillNoteSelect($('add-note'), view); this.suggestAdd(); this.renderAdd();
     }
@@ -514,14 +560,14 @@ class Elaia {
     const status = placementStatus(this.layout, side);
     $('placement-status').textContent = status.label;
     $('follow-scale').disabled = !scalePitches(this.layout).length;
-    $('place-note-btn').textContent = midi === null ? 'Add unassigned field' : `Add ${nameOf(midi)}`;
+    $('place-note-btn').textContent = midi === null ? 'Add unassigned field' : `Add ${this.note(midi)}`;
     $('place-note-btn').disabled = status.full || this.layout.fields.length >= MAX_FIELDS || !allowedNote(midi, side)
       || (midi === null && $('follow-scale').checked && scalePitches(this.layout).length > 0);
     if (status.full) $('add-feedback').textContent = 'All five inner slots are used. Choose Bottom or drag a field to use a manual layout.';
     else if (midi === null && $('follow-scale').checked && scalePitches(this.layout).length) $('add-feedback').textContent = 'No higher scale notes within F2–E6. Choose a lower note or turn off Follow scale for an unassigned field.';
     else if (this.lastAdded && this.layout.fields.some(f => f.id === this.lastAdded)) {
       const last = this.layout.fields.find(f => f.id === this.lastAdded);
-      $('add-feedback').textContent = `${nameOf(last.midi)} added. ${midi === null ? 'Keep adding, then choose pitches.' : `Next: ${nameOf(midi)}.`}`;
+      $('add-feedback').textContent = `${this.note(last.midi)} added. ${midi === null ? 'Keep adding, then choose pitches.' : `Next: ${this.note(midi)}.`}`;
     } else $('add-feedback').textContent = midi === null ? 'Keep adding empty fields. Choose their pitches later.'
       : status.automatic ? 'One tap per note. Drag a field to take over the layout.' : 'Existing fields stay put. Drag each new field to adjust.';
   }
@@ -547,11 +593,12 @@ class Elaia {
 
   updateLabels() {
     const container = $('field-labels');
-    if (this.renderer?.view === 'free' && !this.advanced && !this.demo && this.playTab !== 'chords') {
+    if (this.renderer?.view === 'free' && !this.advanced && !this.demo && ['top', 'bottom'].includes(this.playTab)) {
       const side = this.renderer.eye[1] < 0 ? 'bottom' : 'top';
       if (side !== this.noteSide) this.setPlayTab(side, false);
     }
-    if (!this.renderer || (!this.editing && !this.keyboard)) {
+    const everyField = this.editing || this.keyboard;
+    if (!this.renderer || (!everyField && !this.focusNotes)) {
       container.replaceChildren(); this.fieldLabels.clear(); return;
     }
     const stage = container.getBoundingClientRect(), { width, height } = this.renderer;
@@ -560,13 +607,14 @@ class Elaia {
         const r = el.getBoundingClientRect();
         return { left: r.left - stage.left, right: r.right - stage.left, top: r.top - stage.top, bottom: r.bottom - stage.top };
       });
-    const ids = new Set(this.renderer.positions.map(p => p.field.id));
+    const shown = this.renderer.positions.filter(p => everyField || this.focusNotes.has(p.field.id));
+    const ids = new Set(shown.map(p => p.field.id));
     for (const [id, entry] of this.fieldLabels) {
       if (!ids.has(id)) { entry.label.remove(); this.fieldLabels.delete(id); }
     }
     // Reuse nodes and read their sizes together before writing positions.
-    const labels = this.renderer.positions.map(p => {
-      const text = p.field.midi === null ? '—' : nameOf(p.field.midi);
+    const labels = shown.map(p => {
+      const text = p.field.midi === null ? '—' : this.note(p.field.midi);
       let entry = this.fieldLabels.get(p.field.id);
       if (!entry) {
         entry = { label: make('span', 'field-label', text) };
@@ -588,26 +636,29 @@ class Elaia {
       label.hidden = !p.visible || p.x < 0 || p.x > width || p.y < 0 || p.y > height
         || obstacles.some(o => rect.left < o.right + 4 && rect.right > o.left - 4 && rect.top < o.bottom + 4 && rect.bottom > o.top - 4);
       label.classList.toggle('selected', p.field.id === this.selected);
+      label.classList.toggle('focused', !!this.focusNotes?.has(p.field.id));
       label.style.left = `${x}px`; label.style.top = `${y}px`;
     }
   }
 
   updateBottomOverlay() {
     const overlay = $('bottom-overlay'), renderer = this.renderer;
-    const hidden = !this.showBottom || !renderer || renderer.eye[1] <= 0;
+    const fields = this.layout.fields.filter(f => f.side === 'bottom' && (this.showBottom || this.focusNotes?.has(f.id)));
+    const hidden = !fields.length || !renderer || renderer.eye[1] <= 0;
     overlay.toggleAttribute('hidden', hidden);
     if (hidden) return;
     overlay.setAttribute('viewBox', `0 0 ${renderer.width} ${renderer.height}`);
     overlay.replaceChildren();
     const element = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
-    for (const field of this.layout.fields.filter(f => f.side === 'bottom')) {
+    for (const field of fields) {
       const path = element('path');
       const points = footprint(field).map(([x, z]) => renderer.project(renderer.surfaceModel.sample(x, z, 'bottom').slice(0, 3)));
       path.setAttribute('d', points.map((p, index) => `${index ? 'L' : 'M'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ') + ' Z');
       path.dataset.id = field.id;
+      path.classList.toggle('focused', !!this.focusNotes?.has(field.id));
       const label = element('text'), center = renderer.positions.find(p => p.field.id === field.id);
       label.setAttribute('x', center.x); label.setAttribute('y', center.y);
-      label.textContent = field.midi === null ? '—' : nameOf(field.midi);
+      label.textContent = field.midi === null ? '—' : this.note(field.midi);
       overlay.append(path, label);
     }
   }
@@ -747,7 +798,7 @@ class Elaia {
     $('scale-list').replaceChildren();
     matching.forEach(p => {
       const button = make('button', 'scale-option' + (p.id === this.layout.preset && !this.layout.custom ? ' current' : ''));
-      button.append(make('b', '', p.title), make('span', '', `${p.bottomFrom ?? p.iv.length} top · ${p.bottomFrom === undefined ? 0 : p.iv.length - p.bottomFrom} bottom · Ayasa`),
+      button.append(make('b', '', p.title), make('span', '', `${p.bottomFrom ?? p.iv.length} top · ${p.bottomFrom === undefined ? 0 : p.iv.length - p.bottomFrom} bottom · ${p.family}`),
         make('small', '', p.note));
       button.onclick = () => {
         const next = createLayout(p); next.a4 = this.layout.a4; next.finish = this.layout.finish;
@@ -823,14 +874,15 @@ class Elaia {
       ['[data-play-tab]', button => this.setPlayTab(button.dataset.playTab)],
     ]) {
       const tabs = [...document.querySelectorAll(selector)];
-      tabs.forEach((button, index) => {
+      tabs.forEach(button => {
         button.onclick = () => choose(button);
         button.onkeydown = event => {
           if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
           event.preventDefault();
-          const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
-            : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-          choose(tabs[next]); tabs[next].focus();
+          const visible = tabs.filter(tab => tab.offsetParent), index = visible.indexOf(button);
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? visible.length - 1
+            : (index + (event.key === 'ArrowRight' ? 1 : -1) + visible.length) % visible.length;
+          choose(visible[next]); visible[next].focus();
         };
       });
     }
@@ -934,6 +986,11 @@ class Elaia {
     $('undo-btn').onclick = () => this.travel(true); $('redo-btn').onclick = () => this.travel(false);
     $('reset-layout').onclick = () => this.restoreOriginal();
     $('restore-original').onclick = () => this.restoreOriginal();
+    $('chords-toggle').onclick = () => { this.showAllChords = !this.showAllChords; this.renderChords(); };
+    document.querySelectorAll('[data-chord-size]').forEach(b => { b.onclick = () => {
+      this.chordSize = b.dataset.chordSize; this.showAllChords = false;
+      this.writeStorage(CHORD_SIZE_KEY, this.chordSize); this.cancelStrum(); this.renderChords();
+    }; });
     $('save-btn').onclick = () => this.openSave();
     $('library-btn').onclick = () => { this.renderLibrary(); $('library-dialog').showModal(); };
     $('new-save-btn').onclick = () => { $('library-dialog').close(); this.openSave(); };

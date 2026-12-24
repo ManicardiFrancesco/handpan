@@ -55,7 +55,7 @@ function check(value, message) { assert.ok(value, message); count++; }
     check(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1 && getComputedStyle(document.getElementById('side-panel')).overflowY === 'auto'), 'Desktop chord arpeggios scroll inside the panel while the instrument and dock stay in one viewport');
     await page.screenshot({ path: path.join(ARTIFACTS, 'elaia-desktop.png'), fullPage: true, timeout: 90_000 });
     await page.click('#scale-btn');
-    check(await page.locator('.scale-option').count() === 15 && await page.locator('.scale-option').filter({ hasText: 'D Aegean 18' }).count() === 1, 'The library exposes only fifteen Ayasa models and one D Aegean 18');
+    check(await page.locator('.scale-option').count() === 17 && await page.locator('.scale-option').filter({ hasText: 'D Aegean 18' }).count() === 1, 'The library exposes only two F2 Low Pygmy and fifteen Ayasa models and one D Aegean 18');
     await page.click('#scale-dialog .close-dialog');
     const angled = await page.evaluate(() => {
       const r = __elaia.renderer, results = [];
@@ -103,6 +103,18 @@ function check(value, message) { assert.ok(value, message); count++; }
     const resetPlayed = () => page.evaluate(() => { window.playedFields = []; });
     const played = () => page.evaluate(() => playedFields);
     const waitPlayed = n => page.waitForFunction(n => playedFields.length >= n, n, { polling: 50 });
+    await resetPlayed();
+    await page.click('.chord-chip[data-chord="Bm"]');
+    await waitPlayed(3);
+    assert.deepEqual((await played()).map(f => f.midi % 12).sort((a, b) => a - b), [2, 6, 11]); count++;
+    // Marks appear with the next rendered frame.
+    await page.waitForFunction(() => {
+      const marked = [...document.querySelectorAll('.field-label.focused:not([hidden]),#bottom-overlay path.focused')].map(el => el.dataset.id);
+      return __elaia.focusNotes?.size === 3 && [...new Set(marked)].sort().join() === [...__elaia.focusNotes].sort().join();
+    }); count++;
+    await page.click('[data-chord-size="4"]');
+    check(await page.evaluate(() => __elaia.chords.length > 0 && __elaia.chords.every(c => c.notes.length === 4) && !__elaia.focusNotes), 'Four-note chords list exactly four notes and clear the previous marks');
+    await page.click('[data-chord-size="all"]');
     check(await page.locator('.chord-chip[data-chord="Bm"]').count() === 1, 'B minor has one compact all-register chord button');
     await resetPlayed();
     await page.click('.chord-chip[data-chord="Bm"]');

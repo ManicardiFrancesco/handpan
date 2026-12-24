@@ -1,4 +1,5 @@
 import { GEOMETRY_DATA } from './geometry-data.mjs';
+import { COMPOSED_LAYOUTS } from './layouts.mjs';
 
 const decoded = new Map();
 const shells = new Map();
@@ -27,9 +28,14 @@ export function fieldGeometry(reference) {
   return result;
 }
 
+function bodyModel(profile) {
+  const key = Object.hasOwn(COMPOSED_LAYOUTS, profile) ? COMPOSED_LAYOUTS[profile].body : profile;
+  return Object.hasOwn(GEOMETRY_DATA, key) ? GEOMETRY_DATA[key] : GEOMETRY_DATA['d-aegean-18'];
+}
+
 export function shellGeometry(profile) {
   if (shells.has(profile)) return shells.get(profile);
-  const source = Object.hasOwn(GEOMETRY_DATA, profile) ? GEOMETRY_DATA[profile] : GEOMETRY_DATA['d-aegean-18'];
+  const source = bodyModel(profile);
   const result = Object.fromEntries(['top', 'bottom'].map(side => [side,
     unpack(source.shells[side], true).map(([r, y]) => [r / source.radius, (y - source.rimZ) / source.radius])]));
   result.port = result.bottom[0][0];
@@ -51,5 +57,5 @@ export function portRadius(layout) {
 }
 
 export function bodyDiameter(layout) {
-  return (GEOMETRY_DATA[layout.arrangement]?.radius || GEOMETRY_DATA['d-aegean-18'].radius) * 2;
+  return bodyModel(layout.arrangement).radius * 2;
 }

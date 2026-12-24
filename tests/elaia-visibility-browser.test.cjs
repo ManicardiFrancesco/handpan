@@ -132,6 +132,7 @@ const check = (value, message) => { assert.ok(value, message); count++; };
     const visible = await strikePixels(page, { ...partialCamera, pitch: -1.32, rotate: true });
     check(visible.yellow > 500 && visible.blue < visible.changed * 0.01 && visible.warmPreserved, 'Exposing the note retains its warm glow');
     await page.evaluate(() => __elaia.damp());
+    await page.click('[data-chord-size="all"]');
     const partialChord = await page.evaluate(() => {
       for (const chord of __elaia.chords) {
         if (chord.notes.some(n => n.id === 'n12')) {
@@ -198,8 +199,8 @@ const check = (value, message) => { assert.ok(value, message); count++; };
     await page.waitForFunction(() => document.querySelector('.field-label[data-id="n0"]').classList.contains('selected'));
     check(await page.locator('.field-label[data-id="n0"]').evaluate(el => el.classList.contains('selected')), 'Selection styling follows the cached label');
     await page.click('#field-up');
-    await page.waitForFunction(() => document.querySelector('.field-label[data-id="n0"]').textContent === 'D♯3');
-    check(await page.locator('.field-label[data-id="n0"]').textContent() === 'D♯3', 'Retuning updates the label text and measured size');
+    await page.waitForFunction(() => document.querySelector('.field-label[data-id="n0"]').textContent === 'E♭3');
+    check(await page.locator('.field-label[data-id="n0"]').textContent() === 'E♭3', 'Retuning updates the label text and measured size');
     await page.click('#restore-original');
     await page.click('#advanced-btn');
     await page.waitForFunction(() => !document.querySelector('.field-label'));
@@ -295,6 +296,7 @@ const check = (value, message) => { assert.ok(value, message); count++; };
     await mobile.setViewportSize({ width: 390, height: 844 });
     await mobile.locator('#advanced-btn').tap();
     await mobile.locator('[data-play-tab="chords"]').tap();
+    await mobile.locator('[data-chord-size="all"]').tap();
     const mobileChord = await mobile.evaluate(() => {
       for (const chord of __elaia.chords) {
         const hidden = chord.notes.at(-1);
