@@ -65,6 +65,7 @@ class Elaia {
         this.animation = requestAnimationFrame(animate);
       };
       this.animation = requestAnimationFrame(animate);
+      this.scheduleCalibration();
     }
     if (this.restoreError) this.toast(this.restoreError);
   }
@@ -133,6 +134,15 @@ class Elaia {
     select.value = selected;
   }
 
+  /** Measure drawing speed once the page is quiet, so loading does not count against it. */
+  scheduleCalibration() {
+    clearTimeout(this.calibration);
+    this.calibration = setTimeout(() => {
+      if (document.hidden || this.pointers.size || this.playTimers.size) this.scheduleCalibration();
+      else this.renderer.calibrate();
+    }, 600);
+  }
+
   resize() {
     if (!this.renderer) return;
     const stage = $('stage'), rect = stage.getBoundingClientRect();
@@ -141,6 +151,7 @@ class Elaia {
       bottom: stage.querySelector('.stage-tools').getBoundingClientRect().top - rect.top - 10,
     } : null;
     this.renderer.resize(rect.width, rect.height, frame);
+    if (this.renderer.sampler.outdated) this.scheduleCalibration();
     this.fieldLabels.forEach(entry => { entry.width = 0; });
   }
 

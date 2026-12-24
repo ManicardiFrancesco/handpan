@@ -251,6 +251,11 @@ and the physical model are self-contained.
   full detail and updates only the affected surface regions. Mobile uses a 768-pixel
   normal map per shell, desktop 1024. Pixel density is capped at 2, hidden
   faces are culled, and GPU drawing stops when idle.
+- `supersampler.mjs`: antialiasing for reflections and grain, which the
+  browser's own only smooths at the outline. After loading, the player times
+  a few frames and draws 2, 3 or 4 samples per side when they take under 4 ms;
+  slower devices keep drawing directly. A much larger window is measured
+  again, and a run of slow frames steps the level down.
 - `audio.js`, `sample-player.mjs`, `samples.mjs`: recorded preview playback
   with bounded caching and a physical-model fallback. The repository's
   AudioWorklet supplies tuned modal synthesis, shell/cavity percussion,
@@ -289,6 +294,7 @@ node tests/elaia-arrangement-browser.test.cjs http://127.0.0.1:8080
 node tests/elaia-visibility-browser.test.cjs http://127.0.0.1:8080
 node tests/elaia-specs-browser.test.cjs http://127.0.0.1:8080
 node tests/elaia-progressions-browser.test.cjs http://127.0.0.1:8080
+node tests/elaia-antialiasing-browser.test.cjs http://127.0.0.1:8080
 ```
 
 The browser test requires Playwright. Set `PW` to an installed Playwright

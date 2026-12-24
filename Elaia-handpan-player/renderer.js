@@ -1,6 +1,7 @@
 // Native WebGL. Published geometry is sculpted locally; high-precision normal
 // maps are baked from that same surface, with no texture/environment downloads.
 import { HandpanSurface } from './surface.mjs';
+import { Supersampler } from './supersampler.mjs';
 const TAU = Math.PI * 2;
 const subtract = (a, b) => a.map((v, i) => v - b[i]);
 const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0);
@@ -203,6 +204,7 @@ export class HandpanRenderer {
     if (!gl.getProgramParameter(this.program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(this.program));
     this.uniforms = Object.fromEntries(['uNormals', 'uMapped', 'uNormalSize', 'uVP', 'uEye', 'uColor', 'uRoughness', 'uTime', 'uEdit', 'uSelection', 'uSelectionRotation', 'uSelectionAspect', 'uHits[0]', 'uStrikeFields[0]', 'uStrikeAspect[0]', 'uStrikePass'].map(n => [n, gl.getUniformLocation(this.program, n)]));
     this.attributes = Object.fromEntries(['aPosition', 'aNormal', 'aDetail'].map(n => [n, gl.getAttribLocation(this.program, n)]));
+    this.sampler = new Supersampler(gl);
     this.normalTexture = gl.createTexture();
     this.buffer = gl.createBuffer();
     this.indexBuffer = gl.createBuffer();
@@ -215,7 +217,7 @@ export class HandpanRenderer {
     this.strikeAspect = new Float32Array(12).fill(0.82);
     for (let i = 0; i < 12; i++) this.hits[i * 4] = -1;
     this.hitIndex = 0; this.layout = null; this.selected = null; this.edit = false;
-    this.dirty = true; this.activeUntil = 0; this.positions = [];
+    this.dirty = true; this.activeUntil = 0; this.positions = []; this.lastDraw = -Infinity;
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -229,7 +231,6 @@ export class HandpanRenderer {
     // Cap pixel work on high-density phones.
     const dpr = Math.min(devicePixelRatio || 1, 2);
     this.canvas.width = Math.round(width * dpr); this.canvas.height = Math.round(height * dpr);
-    this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     if (this.layout && wasMobile !== (width < 650)) this.build(this.layout);
     this.dirty = true;
   }
@@ -607,6 +608,14 @@ export class HandpanRenderer {
     return best;
   }
 
+  /** Measure this device and use the smoothest antialiasing it can afford. */
+  calibrate() {
+    if (this.lost || !this.layout) return;
+    const time = performance.now() / 1000;
+    this.sampler.calibrate(() => { this.dirty = true; this.draw(time); });
+    this.dirty = true;
+  }
+
   draw(time) {
     if (this.lost || !this.layout) return false;
     if (Math.abs(this.pitch - this.targetPitch) > 0.001) {
@@ -617,6 +626,8 @@ export class HandpanRenderer {
     if (!this.dirty && time > this.activeUntil) return false;
     this.dirty = false; this.camera(); this.updatePositions();
     const gl = this.gl, u = this.uniforms;
+    this.sampler.observe((time - this.lastDraw) * 1000); this.lastDraw = time;
+    this.sampler.begin();
     gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.program);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
@@ -659,6 +670,7 @@ export class HandpanRenderer {
       gl.drawElements(gl.TRIANGLES, this.indexCount, this.largeIndices ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
       gl.depthMask(true); gl.depthFunc(gl.LESS);
     }
+    this.sampler.end();
     return true;
   }
 }
